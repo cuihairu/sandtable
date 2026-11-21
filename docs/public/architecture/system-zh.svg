@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="840" viewBox="0 0 1280 840" role="img" aria-labelledby="title desc" lang="zh-CN">
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="950" viewBox="0 0 1280 950" role="img" aria-labelledby="title desc" lang="zh-CN">
 <title id="title">sandtable:单内核与各消费面</title>
-<desc id="desc">sandtable 的 crate 划分与数据流总览。实线为业务/数据流,虚线为注册表查找。一个纯 Rust 内核同时服务 CLI、Web 工作台、桌面壳、Python 绑定与引擎契约;所有产物都留在用户本机。</desc>
+<desc id="desc">sandtable 的 crate 划分与数据流总览。实线为业务/数据流,虚线为注册表查找。一个纯 Rust 内核同时服务 CLI、Web 工作台、桌面壳、Python 绑定、MCP 服务器与引擎契约;所有产物都留在用户本机。</desc>
 <defs>
   <marker id="blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse">
     <path d="M1 1 L7 4 L1 7" fill="none" stroke="#245bb2" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -11,7 +11,7 @@
 </defs>
 <style>text{font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#172b45}.sub{fill:#4c5d73}.blue{fill:#245bb2}.teal{fill:#147565}</style>
 
-<rect width="1280" height="840" fill="#fff"/>
+<rect width="1280" height="950" fill="#fff"/>
 
 <text x="28" y="40" font-size="27" font-weight="600">单内核与各消费面</text>
 <path d="M820 31 L866 31" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
@@ -68,7 +68,7 @@
   <text x="950" y="437" font-size="14" font-weight="500" class="sub">χ² 分布检验数据面</text>
 </g>
 
-<rect x="28" y="494" width="1224" height="318" rx="10" fill="#f4f9f8" stroke="#ced8e5" stroke-width="1.3"/>
+<rect x="28" y="494" width="1224" height="428" rx="10" fill="#f4f9f8" stroke="#ced8e5" stroke-width="1.3"/>
 <text x="48" y="522" font-size="17" font-weight="600" class="teal">壳、应用与分析</text>
 
 <g data-node="cli">
@@ -105,29 +105,36 @@
 </g>
 
 <g data-node="artifacts">
-  <path d="M48 692 A104.0 13 0 0 1 256 692 V753 A104.0 13 0 0 1 48 753 Z" fill="#f5f7fa" stroke="#ced8e5" stroke-width="1.3"/>
-  <ellipse cx="152.0" cy="692" rx="104.0" ry="13" fill="#eef2f7" stroke="#ced8e5" stroke-width="1.3"/>
-  <text x="152" y="721" text-anchor="middle" font-size="20" font-weight="600">本地产物</text>
-  <text x="152" y="745" text-anchor="middle" font-size="14" class="sub">CSV · JSON · Parquet · HTML</text>
+  <path d="M48 802 A83.5 13 0 0 1 215 802 V863 A83.5 13 0 0 1 48 863 Z" fill="#f5f7fa" stroke="#ced8e5" stroke-width="1.3"/>
+  <ellipse cx="131.5" cy="802" rx="83.5" ry="13" fill="#eef2f7" stroke="#ced8e5" stroke-width="1.3"/>
+  <text x="131.5" y="830" text-anchor="middle" font-size="20" font-weight="600">本地产物</text>
+  <text x="131.5" y="850" text-anchor="middle" font-size="14" class="sub">CSV · JSON · Parquet</text>
+  <text x="131.5" y="868" text-anchor="middle" font-size="14" class="sub">HTML</text>
 </g>
 <g data-node="web">
-  <rect x="288" y="680" width="300" height="100" rx="10" fill="#fff" stroke="#ced8e5" stroke-width="1.3"/>
-  <text x="306" y="708" font-size="21" font-weight="600">apps/web 工作台</text>
-  <text x="306" y="732" font-size="17" class="sub">5 个工作区</text>
-  <text x="306" y="753" font-size="14" font-weight="500" class="sub">扫描候选跑在 Web Worker</text>
-  <text x="306" y="771" font-size="14" font-weight="500" class="sub">DuckDB-Wasm(本地)</text>
+  <rect x="227" y="790" width="286" height="100" rx="10" fill="#fff" stroke="#ced8e5" stroke-width="1.3"/>
+  <text x="245" y="819" font-size="21" font-weight="600">apps/web 工作台</text>
+  <text x="245" y="843" font-size="17" class="sub">5 个工作区</text>
+  <text x="245" y="864" font-size="14" font-weight="500" class="sub">扫描候选跑在 Web Worker</text>
+  <text x="245" y="882" font-size="14" font-weight="500" class="sub">DuckDB-Wasm(本地)</text>
 </g>
 <g data-node="templates">
-  <rect x="636" y="680" width="240" height="100" rx="10" fill="#fff" stroke="#ced8e5" stroke-width="1.3"/>
-  <text x="654" y="713" font-size="21" font-weight="600">Python 编排脚本</text>
-  <text x="654" y="740" font-size="17" class="sub">scripts/templates</text>
-  <text x="654" y="762" font-size="14" font-weight="500" class="sub">batch_sweep · ab_summary</text>
+  <rect x="525" y="790" width="243" height="100" rx="10" fill="#fff" stroke="#ced8e5" stroke-width="1.3"/>
+  <text x="543" y="819" font-size="21" font-weight="600">Python 编排脚本</text>
+  <text x="543" y="843" font-size="17" class="sub">scripts/templates</text>
+  <text x="543" y="864" font-size="14" font-weight="500" class="sub">batch_sweep · ab_summary</text>
+</g>
+<g data-node="mcp">
+  <rect x="780" y="790" width="212" height="100" rx="10" fill="#fff" stroke="#ced8e5" stroke-width="1.3"/>
+  <text x="798" y="819" font-size="21" font-weight="600">sandtable-mcp</text>
+  <text x="798" y="843" font-size="17" class="sub">rmcp · stdio · 5 个工具</text>
+  <text x="798" y="864" font-size="14" font-weight="500" class="sub">内核直调 · 不走 wasm</text>
 </g>
 <g data-node="external-engine">
-  <rect x="924" y="680" width="252" height="100" rx="10" fill="#f0f5fe" stroke="#9bb5dc" stroke-width="1.3"/>
-  <text x="942" y="713" font-size="22" font-weight="600">游戏引擎</text>
-  <text x="942" y="740" font-size="17" class="sub">外部消费方</text>
-  <text x="942" y="762" font-size="14" font-weight="500" class="sub">回流 · config_hash A/B</text>
+  <rect x="1004" y="790" width="226" height="100" rx="10" fill="#f0f5fe" stroke="#9bb5dc" stroke-width="1.3"/>
+  <text x="1022" y="819" font-size="22" font-weight="600">游戏引擎</text>
+  <text x="1022" y="843" font-size="17" class="sub">外部消费方</text>
+  <text x="1022" y="864" font-size="14" font-weight="500" class="sub">回流 · config_hash A/B</text>
 </g>
 
 <path d="M188 258 L188 346" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
@@ -150,9 +157,9 @@
 <rect x="805" y="307" width="150" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
 <text x="880" y="323" text-anchor="middle" font-size="15" font-weight="500" class="teal">targets · CI 判定</text>
 
-<path d="M438 780 L438 800 L1264 800 L1264 232 L1110 232" fill="none" stroke="#147565" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#teal)"/>
-<rect x="600" y="788" width="140" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
-<text x="670" y="804" text-anchor="middle" font-size="15" font-weight="500" class="teal">参数表 · 应用</text>
+<path d="M370 890 L370 925 L1264 925 L1264 232 L1110 232" fill="none" stroke="#147565" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="7 6" marker-end="url(#teal)"/>
+<rect x="600" y="913" width="140" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
+<text x="670" y="929" text-anchor="middle" font-size="15" font-weight="500" class="teal">参数表 · 应用</text>
 
 <path d="M153 544 L153 450" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
 <rect x="160" y="471" width="150" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
@@ -168,20 +175,24 @@
 <rect x="1107" y="471" width="120" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
 <text x="1167" y="487" text-anchor="middle" font-size="15" font-weight="500" class="blue">原生 · 不走 wasm</text>
 
-<path d="M164 648 L164 692" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M958 470 L958 790" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="966" y="738" width="100" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
+<text x="1016" y="754" text-anchor="middle" font-size="15" font-weight="500" class="blue">原生调用</text>
+
+<path d="M843 648 L843 910 L1117 910 L1117 890" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#blue)" marker-end="url(#blue)"/>
+<rect x="1125" y="893" width="100" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
+<text x="1175" y="909" text-anchor="middle" font-size="15" font-weight="500" class="blue">.engine.json</text>
+
+<path d="M164 648 L164 802" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
 <rect x="172" y="650" width="72" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
 <text x="208" y="666" text-anchor="middle" font-size="15" font-weight="500" class="blue">产物</text>
 
-<path d="M402 680 L402 648" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
-<rect x="410" y="650" width="84" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
-<text x="452" y="666" text-anchor="middle" font-size="15" font-weight="500" class="blue">Web Worker</text>
+<path d="M370 790 L370 648" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
+<rect x="378" y="650" width="84" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
+<text x="420" y="666" text-anchor="middle" font-size="15" font-weight="500" class="blue">Web Worker</text>
 
-<path d="M680 680 L680 648" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
+<path d="M680 790 L680 648" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#blue)"/>
 <rect x="688" y="650" width="70" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
 <text x="723" y="666" text-anchor="middle" font-size="15" font-weight="500" class="blue">经 pyo3</text>
-
-<path d="M936 648 L936 680" fill="none" stroke="#245bb2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#blue)" marker-end="url(#blue)"/>
-<rect x="944" y="650" width="100" height="23" rx="3" fill="#fff" stroke="none" stroke-width="1.3"/>
-<text x="994" y="666" text-anchor="middle" font-size="15" font-weight="500" class="blue">.engine.json</text>
 
 </svg>
