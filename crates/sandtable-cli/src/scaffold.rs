@@ -1,11 +1,15 @@
-//! 脚手架:`sandtable scaffold <name>` 生成新场景/实验骨架(todo 脚手架条目,
-//! 2026-10-27 拍板开工)。四件套 = 场景 yaml + 基线参数表 + 实验草稿 + README;
-//! 模板集中在 `scaffold/templates/`(单一事实源,web「新建场景」向导未来经
-//! wasm 绑定消费同一模板,不写两套)。
+//! Scaffold: `sandtable scaffold <name>` generates a new scenario /
+//! experiment skeleton (todo scaffold entry, green-lit 2026-10-27). The
+//! four-file set = scenario yaml + baseline parameter table + experiment
+//! draft + README; templates live in `scaffold/templates/` (single source
+//! of truth — the web "new scenario" wizard will consume the same templates
+//! through wasm bindings in the future, never a second copy).
 //!
-//! 生成即自检:场景 yaml 经内核 `load_str` + `config::validate`,基线参数表
-//! 由 `params::export_csv` 从同一场景导出——模板失效会在生成时立即暴露,
-//! 不会产出跑不起来的骨架。
+//! Generation self-checks: the scenario yaml goes through the kernel's
+//! `load_str` + `config::validate`, and the baseline parameter table is
+//! exported by `params::export_csv` from that same scenario — a broken
+//! template surfaces immediately at generation time, never producing a
+//! skeleton that cannot run.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,8 +24,9 @@ const SCENARIO_TEMPLATE: &str = include_str!("scaffold/templates/scenario.yaml")
 const EXPERIMENT_TEMPLATE: &str = include_str!("scaffold/templates/experiment.yaml");
 const README_TEMPLATE: &str = include_str!("scaffold/templates/README.md");
 
-/// 场景名白名单:字母开头,字母/数字/`-`/`_`,长度 ≤ 64。
-/// 白名单而非黑名单:拒绝路径分隔符、`..`、点号等任何可疑字符。
+/// Scenario-name whitelist: starts with a letter, letters / digits / `-` /
+/// `_`, length ≤ 64. A whitelist, not a blacklist: path separators, `..`,
+/// dots, and any other suspicious characters are refused.
 pub fn is_valid_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 64 {
         return false;
@@ -35,7 +40,8 @@ pub fn is_valid_name(name: &str) -> bool {
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
-/// 生成四件套到 `<out>/<name>/`,返回写入的文件路径(含 params.csv)。
+/// Generate the four-file set into `<out>/<name>/`, returning the written
+/// file paths (including params.csv).
 pub fn generate(out: &Path, name: &str) -> anyhow::Result<Vec<PathBuf>> {
     if !is_valid_name(name) {
         bail!("场景名 `{name}` 非法:字母开头,仅字母/数字/`-`/`_`,长度 ≤ 64");
@@ -60,7 +66,8 @@ pub fn generate(out: &Path, name: &str) -> anyhow::Result<Vec<PathBuf>> {
     fs::write(&readme_path, &readme)
         .with_context(|| format!("写 {} 失败", readme_path.display()))?;
 
-    // 生成即自检 + 基线参数表:场景须过内核校验,否则模板已失效。
+    // Generation self-check + baseline parameter table: the scenario must
+    // pass kernel validation, or the template is already broken.
     let cfg = core::scenario::load_str(&scenario)
         .context("脚手架场景模板未通过内核加载(模板失效,请修 templates/)")?;
     core::config::validate(&cfg).context("脚手架场景模板未通过内核校验")?;

@@ -1,6 +1,8 @@
-//! `sandtable project` 端到端(文档 9/10 章):打包 / 校验 / 展开往返,
-//! 确定性(同目录两次打包字节一致),导入即全量校验(哈希不匹配、
-//! 清单外条目、路径纪律、schema_version、目录约定逐项拒绝,退出码 2)。
+//! `sandtable project` end to end (doc ch. 9/10): pack / check / unpack
+//! round-trip, determinism (two packs of the same dir are byte-identical),
+//! import validates everything up front (hash mismatch, entries outside the
+//! manifest, path discipline, schema_version, directory conventions each
+//! rejected, exit code 2).
 
 use std::fs;
 use std::io::Write;
@@ -30,7 +32,7 @@ const SCENARIO: &str =
     "schema_version: '1'\nscenario:\n  population: 500\n  duration: 3d\n  seed: 7\n";
 const EXPERIMENT: &str = "schema_version: '1'\nscenario:\n  population: 500\n  duration: 3d\n  seed: 7\nsweep:\n  replicates: 2\n  parameters:\n    model.warrior.attack: {min: 90, max: 110, step: 10}\n  targets:\n    - {metric: win_rate, min: 0.0, max: 1.0, kind: hard}\n";
 
-/// 造一个符合约定的项目目录:1 scenario + 1 experiment + 1 result。
+/// Build a convention-conforming project dir: 1 scenario + 1 experiment + 1 result.
 fn fixture(dir: &std::path::Path) {
     fs::create_dir_all(dir.join("scenarios")).unwrap();
     fs::create_dir_all(dir.join("experiments")).unwrap();
@@ -40,7 +42,8 @@ fn fixture(dir: &std::path::Path) {
     fs::write(dir.join("results/days.csv"), "day,win_rate\n1,0.99\n").unwrap();
 }
 
-/// 手工构造归档(篡改测试用):绕过打包器,直接写 zip 条目。
+/// Hand-build an archive (for tamper tests): bypass the packer, write zip
+/// entries directly.
 fn hand_zip(dst: &std::path::Path, entries: &[(&str, String)]) {
     let f = fs::File::create(dst).unwrap();
     let mut zw = zip::ZipWriter::new(f);
@@ -58,7 +61,7 @@ fn project_pack_unpack_roundtrip_deterministic() {
     let proj = dir.join("myproj");
     fixture(&proj);
 
-    // 1) 打包 + 校验
+    // 1) Pack + check
     let arc = dir.join("myproj.sandtable");
     let out = bin(&[
         "project",
@@ -72,7 +75,7 @@ fn project_pack_unpack_roundtrip_deterministic() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("归档有效"));
 
-    // 2) 确定性:同目录两次打包字节一致
+    // 2) Determinism: two packs of the same dir are byte-identical
     let arc2 = dir.join("again.sandtable");
     let out = bin(&[
         "project",
@@ -88,7 +91,7 @@ fn project_pack_unpack_roundtrip_deterministic() {
         "同内容打包须字节一致"
     );
 
-    // 3) 展开:文件逐字节一致
+    // 3) Unpack: files byte-identical
     let restored = dir.join("restored");
     let out = bin(&[
         "project",
@@ -107,14 +110,16 @@ fn project_pack_unpack_roundtrip_deterministic() {
         EXPERIMENT.as_bytes()
     );
 
-    // 4) 展开产物就是普通配置,直接可仿真(Project 不新增仿真语义)
+    // 4) Unpacked output is plain config, directly simulatable (Project adds
+    // no simulation semantics)
     let out = bin(&[
         "simulate",
         restored.join("scenarios/base.yaml").to_str().unwrap(),
     ]);
     assert!(out.status.success(), "{}", stderr(&out));
 
-    // 5) 展开进非空目录被拒(不覆盖既有文件)
+    // 5) Unpacking into a non-empty dir is rejected (never overwrites
+    // existing files)
     let out = bin(&[
         "project",
         "unpack",
@@ -133,7 +138,7 @@ fn project_rejects_tampered_hash_and_extra_files() {
     let dir = temp_dir("tamper");
     fs::create_dir_all(&dir).unwrap();
 
-    // 1) 哈希不匹配:清单写全零哈希
+    // 1) Hash mismatch: manifest carries an all-zero hash
     let bad_hash = format!(
         "{{\"schema_version\":\"1\",\"name\":\"bad\",\"entries\":[{{\"path\":\"scenarios/base.yaml\",\"kind\":\"scenario\",\"sha256\":\"{}\"}}]}}\n",
         "0".repeat(64)
@@ -150,7 +155,8 @@ fn project_rejects_tampered_hash_and_extra_files() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("sha256 不匹配"), "{}", stderr(&out));
 
-    // 2) 归档里有清单未声明的条目(多一件都报错)
+    // 2) Archive holds entries the manifest doesn't declare (one extra item
+    // is an error)
     let mf = r#"{"schema_version":"1","name":"extra","entries":[{"path":"scenarios/base.yaml","kind":"scenario","sha256":"0"}]}"#.to_string();
     let arc = dir.join("extra.sandtable");
     hand_zip(
@@ -173,7 +179,8 @@ fn project_rejects_bad_paths_and_schema() {
     let dir = temp_dir("paths");
     fs::create_dir_all(&dir).unwrap();
 
-    // 1) 路径越界 ..:先拒路径纪律(哈希校验之前)
+    // 1) Path escape ..: path discipline is rejected first (before hash
+    // checking)
     let mf = r#"{"schema_version":"1","name":"evil","entries":[{"path":"../evil.yaml","kind":"scenario","sha256":"0"}]}"#.to_string();
     let arc = dir.join("evil.sandtable");
     hand_zip(
@@ -184,7 +191,7 @@ fn project_rejects_bad_paths_and_schema() {
     assert_eq!(out.status.code(), Some(2));
     assert!(stderr(&out).contains("路径"), "{}", stderr(&out));
 
-    // 2) schema_version 不支持
+    // 2) Unsupported schema_version
     let mf = r#"{"schema_version":"2","name":"fut","entries":[]}"#.to_string();
     let arc = dir.join("fut.sandtable");
     hand_zip(&arc, &[("manifest.json", mf)]);
@@ -200,7 +207,7 @@ fn project_rejects_directory_input() {
     let dir = temp_dir("convention");
     fs::create_dir_all(&dir).unwrap();
 
-    // 1) 只有 results 没有任何配置:至少一个 scenario / experiment
+    // 1) Only results, no config at all: at least one scenario / experiment
     let proj = dir.join("empty");
     fs::create_dir_all(proj.join("results")).unwrap();
     fs::write(proj.join("results/days.csv"), "day\n").unwrap();
@@ -212,7 +219,7 @@ fn project_rejects_directory_input() {
         stderr(&out)
     );
 
-    // 2) 项目根出现约定外文件:不静默丢弃
+    // 2) Off-convention file at the project root: never silently dropped
     let proj = dir.join("stray");
     fixture(&proj);
     fs::write(proj.join("notes.txt"), "TODO").unwrap();
@@ -223,8 +230,9 @@ fn project_rejects_directory_input() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// I-027 · zip bomb 防护:单条目解压上限、manifest 限长、条目数上限、
-/// 总字节上限,逐项用手工归档触发。
+/// I-027 · zip bomb guards: per-entry decompression cap, manifest length
+/// cap, entry-count cap, total-byte cap — each triggered with a hand-built
+/// archive.
 #[test]
 fn project_rejects_zip_bomb_and_resource_abuse() {
     let dir = temp_dir("bomb");
@@ -234,8 +242,9 @@ fn project_rejects_zip_bomb_and_resource_abuse() {
             .compression_method(zip::CompressionMethod::Deflated)
     };
 
-    // 1) 单条目炸弹:65 MiB 的 'a' 压缩后 ~65 KB,解压超单条上限被拒
-    //    (小压缩尺寸 + 巨大解压尺寸正是 zip bomb 形态)
+    // 1) Single-entry bomb: 65 MiB of 'a' compresses to ~65 KB, decompresses
+    //    past the per-entry cap and is rejected (small compressed size + huge
+    //    uncompressed size is exactly the zip bomb shape)
     let mf = r#"{"schema_version":"1","name":"bomb","entries":[{"path":"results/big.bin","kind":"result","sha256":"0"}]}"#;
     let arc = dir.join("bomb.sandtable");
     {
@@ -254,7 +263,8 @@ fn project_rejects_zip_bomb_and_resource_abuse() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("超上限"), "{}", stderr(&out));
 
-    // 2) 总字节超限:三条各 45 MiB(单条合法),合计 135 MiB 超 128 MiB 总上限
+    // 2) Total bytes over cap: three entries of 45 MiB each (individually
+    // legal), 135 MiB total over the 128 MiB cap
     let mf = r#"{"schema_version":"1","name":"total","entries":[
         {"path":"results/a.bin","kind":"result","sha256":"0"},
         {"path":"results/b.bin","kind":"result","sha256":"0"},
@@ -278,7 +288,8 @@ fn project_rejects_zip_bomb_and_resource_abuse() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("超上限"), "{}", stderr(&out));
 
-    // 3) manifest 超长:1 MiB 上限,读取阶段即拒(不进 JSON 解析)
+    // 3) Overlong manifest: 1 MiB cap, rejected at read time (never reaches
+    // JSON parsing)
     let big_name = "x".repeat(2 * 1024 * 1024);
     let mf = format!(r#"{{"schema_version":"1","name":"{big_name}","entries":[]}}"#);
     let arc = dir.join("bigmf.sandtable");
@@ -287,7 +298,8 @@ fn project_rejects_zip_bomb_and_resource_abuse() {
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     assert!(stderr(&out).contains("超上限"), "{}", stderr(&out));
 
-    // 4) 条目数超限:4098 件(> 上限 4096 + manifest),构建 names 前即拒
+    // 4) Entry count over cap: 4098 entries (> cap 4096 + manifest),
+    // rejected before building names
     let arc = dir.join("many.sandtable");
     let entries: Vec<(String, String)> = (0..4098)
         .map(|i| (format!("scenarios/x{i}.yaml"), SCENARIO.into()))

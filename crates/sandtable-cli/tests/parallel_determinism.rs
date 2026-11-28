@@ -1,7 +1,10 @@
-//! 并行确定性守卫(docs 19 章「并行确定性测试」,补齐计划落地):
-//! 同一 sweep 实验在 rayon 线程数 1 / 4 / 满核下,`candidates.csv` 与
-//! `summary.csv` 必须逐位一致——候选间 par_iter 并行只影响调度不影响结果
-//! (run_candidate 纯函数、collect 保序、采样流绑 base_seed 与线程无关)。
+//! Parallel-determinism guard (docs ch. 19 "parallel determinism test",
+//! plan follow-through landed): the same sweep experiment under rayon thread
+//! counts 1 / 4 / all cores must produce bit-identical `candidates.csv` and
+//! `summary.csv` — par_iter parallelism across candidates affects only
+//! scheduling, never results (run_candidate is a pure function, collect
+//! preserves order, and the sampling stream is bound to base_seed,
+//! independent of threads).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,7 +18,8 @@ fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!("st-par-{tag}-{}-{nanos}", std::process::id()))
 }
 
-/// 11 候选 × 2 replicates:足以让 rayon 池真实并行调度,debug 构建秒级。
+/// 11 candidates × 2 replicates: enough for the rayon pool to genuinely
+/// schedule in parallel; seconds even in a debug build.
 fn write_experiment(dir: &Path) -> PathBuf {
     let exp = dir.join("exp.yaml");
     fs::write(

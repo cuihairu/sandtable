@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 fn spec() -> OptimSpec {
     OptimSpec {
         mode: OptimMode::Evolutionary,
-        // 62e1185 起怪物 m_defense 150:win_rate≥0.5 需攻 ≥~175 才稳胜
-        // (tier 0 击杀轮 ≈ 250/(0.85·(A-150)) ≤ 生存 ~14 轮 → A ≥ 171),
-        // 原 60–160 全域破不了防、无可行候选;上界提到 250 覆盖可行区。
+        // Since 62e1185 monsters have m_defense 150: win_rate≥0.5 needs
+        // attack ≥~175 to win reliably (tier-0 kill rounds ≈
+        // 250/(0.85·(A-150)) ≤ survival ~14 rounds → A ≥ 171); the old
+        // 60–160 range could never break defense and had no feasible
+        // candidates; the cap moved to 250 to cover the feasible zone.
         parameters: vec![ParamRange {
             path: "model.warrior.attack".into(),
             min: 100.0,
@@ -41,7 +43,8 @@ fn spec() -> OptimSpec {
     }
 }
 
-/// 小场景基线(测试提速):100 人 × 10 天,默认三围。
+/// Small-scenario baseline (faster tests): 100 players × 10 days, default
+/// attributes.
 fn base() -> SimConfig {
     SimConfig {
         players: 100,
@@ -60,15 +63,19 @@ fn evolve_finds_feasible_and_moves_toward_target() {
     assert_eq!(r.history.len(), 5, "初始 + 4 代");
     let best = r.best.expect("应找到候选");
     assert!(matches!(best.status, CandidateStatus::Ok));
-    // 攻击力越高 power 越高;可行域内 win_rate≥0.5 随攻升高(攻 ~175+ 才
-    // 稳胜,m_defense 150),hard 约束不约束方向 → 最优可推向域高端
+    // Higher attack means higher power; within the feasible zone win_rate≥0.5
+    // rises with attack (only ~175+ wins reliably, m_defense 150), and the
+    // hard constraint does not constrain direction → the optimum can be
+    // pushed toward the high end of the range
     let atk = best.values["model.warrior.attack"];
     assert!((100.0..=250.0).contains(&atk), "最优值应在域内:{atk}");
     assert!(r.best_fitness.unwrap().hard_pass == 1, "hard 约束应 pass");
-    // 目标方向:末代种群最优不劣于初始种群(精英保留的单调性)
+    // Objective direction: the final generation's best is no worse than the
+    // initial population's (monotonicity from elite retention)
     assert!(r.history.last().unwrap().best.score >= r.history[0].best.score);
-    // power 随攻击单调 → 最优应偏向域高端(域 100–250 中点 175,收敛性
-    // 冒烟,不逐位卡;实测最优 250)
+    // Power is monotonic in attack → the optimum should lean toward the high
+    // end (midpoint 175 of the 100–250 range; convergence smoke check, no
+    // bit-exact pinning; the measured optimum is 250)
     assert!(atk > 175.0, "maximize power 应把攻击推向高端:{atk}");
 }
 
@@ -88,7 +95,8 @@ fn evolve_same_seed_same_result() {
 fn evolve_config_error_candidates_ranked_last() {
     let base = base();
     let mut s = spec();
-    // reward_gold 范围含负值 → 部分候选被 validate 拦截为配置错误
+    // reward_gold range includes negatives → some candidates get rejected by
+    // validate as config errors
     s.parameters.push(ParamRange {
         path: "model.dungeon.reward_gold".into(),
         min: -100.0,
@@ -98,13 +106,15 @@ fn evolve_config_error_candidates_ranked_last() {
     s.population = 8;
     let r = optimize(&base, &s).unwrap();
     assert!(r.best.is_some(), "配置错误不该让寻优崩溃");
-    // 最优不落在配置错误候选上
+    // The best never lands on a config-error candidate
     let bf = r.best_fitness.unwrap();
     assert!(bf.score > f64::NEG_INFINITY);
 }
 
-/// 全部候选配置错误时,Pareto 模式必须返回可读错误而不是 panic
-/// (审核整改 P2:此前 pareto_front().expect 在无有效前沿时崩溃)。
+/// When every candidate is a config error, Pareto mode must return a
+/// readable error instead of panicking
+/// (audit remediation P2: the previous pareto_front().expect crashed when no
+/// valid front existed).
 #[test]
 fn pareto_all_config_errors_returns_error_not_panic() {
     let base = base();
@@ -121,7 +131,8 @@ fn pareto_all_config_errors_returns_error_not_panic() {
             direction: Direction::Maximize,
         },
     ];
-    // 全域负值:每个候选都被 config::validate 拒绝 → 无有效前沿
+    // All-negative range: every candidate rejected by config::validate → no
+    // valid front
     s.parameters = vec![ParamRange {
         path: "model.dungeon.reward_gold".into(),
         min: -100.0,
@@ -132,8 +143,9 @@ fn pareto_all_config_errors_returns_error_not_panic() {
     assert!(err.contains("无有效前沿"), "{err}");
 }
 
-/// 目标可用性兜底(审核整改 P1):绕过加载器直连调用时,days 不足的
-/// 指标在 optimize 入口被拦,不再静默缺席。
+/// Objective availability backstop (audit remediation P1): when called
+/// directly, bypassing the loader, a metric whose days requirement is not
+/// met is rejected at the optimize entry instead of silently going missing.
 #[test]
 fn optimize_unavailable_metric_rejected() {
     let base = SimConfig {
@@ -141,7 +153,7 @@ fn optimize_unavailable_metric_rejected() {
         days: 5,
         ..SimConfig::default()
     };
-    let mut s = spec(); // targets = win_rate(总可用),改 retention_d7
+    let mut s = spec(); // targets = win_rate (always available); switch to retention_d7
     s.targets[0].metric = MetricKey::RetentionD7;
     let err = optimize(&base, &s).unwrap_err().to_string();
     assert!(err.contains("retention_d7"), "{err}");
@@ -175,9 +187,11 @@ fn optimize_spec_budget_and_shape() {
     s.population = 400;
     s.generations = 100;
     assert!(s.validate().is_err(), "预算上限");
-    // 2026-11-06 审核发现:寻优校验只限制 replicates 下限,未应用
-    // 核心上限 MAX_SWEEP_REPLICATES;run_candidate 直接按 spec.replicates
-    // 跑 R 次仿真,超大 replicates 仍可触发巨量分配。
+    // 2026-11-06 audit finding: the optimization validation only bounded
+    // replicates from below and did not apply the core cap
+    // MAX_SWEEP_REPLICATES; run_candidate runs spec.replicates simulations
+    // directly, so a huge replicates value could still trigger massive
+    // allocation.
     let mut s = spec();
     s.replicates = crate::config::MAX_SWEEP_REPLICATES + 1;
     let msg = s.validate().unwrap_err().to_string();
@@ -185,7 +199,7 @@ fn optimize_spec_budget_and_shape() {
     let mut s = spec();
     s.replicates = crate::config::MAX_SWEEP_REPLICATES;
     assert!(s.validate().is_ok(), "上限本身合法");
-    // 合法 spec 应通过
+    // A legal spec passes
     assert!(spec().validate().is_ok());
 }
 
@@ -218,14 +232,14 @@ fn fitness_lexicographic_and_direction() {
         metric: MetricKey::PowerP50Final,
         direction: Direction::Maximize,
     };
-    // 主键优先:pass 多者胜,score 再大也不翻盘
+    // Primary key wins first: more passes beats any score, however large
     let f1 = Fitness::of(&ok(1, 100.0), Some(&obj));
     let f0 = Fitness::of(&ok(0, 999.0), Some(&obj));
     assert!(f1.better(f0) && f1.hard_pass == 1);
-    // 次键:同 pass 数比 score
+    // Secondary key: with equal pass counts, compare score
     let f2 = Fitness::of(&ok(1, 200.0), Some(&obj));
     assert!(f2.better(f1));
-    // minimize 方向折算
+    // minimize direction folding
     let obj_min = Objective {
         metric: MetricKey::PowerP50Final,
         direction: Direction::Minimize,
@@ -233,7 +247,7 @@ fn fitness_lexicographic_and_direction() {
     let flo = Fitness::of(&ok(1, 100.0), Some(&obj_min));
     let fhi = Fitness::of(&ok(1, 200.0), Some(&obj_min));
     assert!(flo.better(fhi), "minimize 时低值更优");
-    // 配置错误垫底
+    // Config errors sink to the bottom
     let err = CandidateResult {
         values: BTreeMap::new(),
         status: CandidateStatus::ConfigError("bad".into()),
@@ -244,7 +258,7 @@ fn fitness_lexicographic_and_direction() {
     assert!(f0.better(ferr));
 }
 
-// —— Pareto 模式(2026-10-10 裁定:约束感知非支配排序)——
+// —— Pareto mode (ruled 2026-10-10: constraint-aware non-dominated sorting) ——
 
 fn pareto_spec() -> OptimSpec {
     OptimSpec {
@@ -289,7 +303,8 @@ fn pareto_spec() -> OptimSpec {
     }
 }
 
-/// 双目标合成候选:power / gold(mean 值直接指定)。
+/// Two-objective synthetic candidate: power / gold (mean values given
+/// directly).
 fn cand2(hard_pass: u32, power: f64, gold: f64) -> CandidateResult {
     use crate::experiment::SampleStats;
     let stat = |m: f64| SampleStats {
@@ -321,13 +336,14 @@ fn cand2(hard_pass: u32, power: f64, gold: f64) -> CandidateResult {
 
 #[test]
 fn pareto_dominance_and_fronts() {
-    // maximize power(折算原值)/ minimize gold(折算取负)
+    // maximize power (folded to raw value) / minimize gold (folded negated)
     let objs = pareto_spec().objectives;
-    // A(1500, 800) 与 B(1600, 900) 互不支配(power↑gold↓同涨,折算后
-    // B 在两维都占优?不——minimize gold 折算后 B 是 −900 < −800 劣)
-    let a = cand2(1, 1500.0, 800.0); // 折算 (1500, −800)
-    let b = cand2(1, 1600.0, 900.0); // 折算 (1600, −900):power 优 gold 劣,非支配
-    let c = cand2(1, 1400.0, 900.0); // 折算 (1400, −900):被 A 与 B 双支配
+    // A(1500, 800) and B(1600, 900) do not dominate each other (power and
+    // gold rise together; after folding, is B better in both dims? No —
+    // with gold minimized, B's −900 < −800 is worse)
+    let a = cand2(1, 1500.0, 800.0); // folded (1500, −800)
+    let b = cand2(1, 1600.0, 900.0); // folded (1600, −900): better power, worse gold — non-dominated
+    let c = cand2(1, 1400.0, 900.0); // folded (1400, −900): dominated by both A and B
     let results = vec![a, b, c];
     let fits = rank_and_crowd(&results, &objs);
     assert_eq!(fits[0].rank, 0);
@@ -338,7 +354,8 @@ fn pareto_dominance_and_fronts() {
 #[test]
 fn pareto_sort_hard_constraint_tiers_first() {
     let objs = pareto_spec().objectives;
-    // hard_pass 0 但目标值全优,仍不得压过 hard_pass 1
+    // hard_pass 0 with all-objective superiority still must not outrank
+    // hard_pass 1
     let great_infeasible = cand2(0, 5000.0, 10.0);
     let poor_feasible = cand2(1, 100.0, 9999.0);
     let results = vec![great_infeasible, poor_feasible];
@@ -354,7 +371,8 @@ fn pareto_sort_hard_constraint_tiers_first() {
 #[test]
 fn pareto_crowding_distance_boundary_infinite() {
     let objs = pareto_spec().objectives;
-    // 三点单层:两个边界(∞)夹一个内部点(有限)
+    // Three points, one layer: two boundary points (∞) bracketing one
+    // interior point (finite)
     let results = vec![
         cand2(1, 100.0, 100.0),
         cand2(1, 200.0, 200.0),
@@ -388,7 +406,7 @@ fn pareto_final_front_deterministic() {
     assert!(a.history.len() == 4, "初始 + 3 代");
     assert!(a.history[0].front0 >= 1, "初始层前沿非空");
     assert!(!a.front0.is_empty(), "末代前沿 0 应有解");
-    // 前沿内部互不支配
+    // No member of the front dominates another
     for i in 0..a.front0.len() {
         for j in (i + 1)..a.front0.len() {
             let vi = ParetoFit::objective_values(&a.front0[i], &s.objectives);
@@ -399,10 +417,12 @@ fn pareto_final_front_deterministic() {
             );
         }
     }
-    // best = 代表点(前沿 0 拥挤距离最大者 = front0 首个)
+    // best = the representative point (largest crowding distance on front 0
+    // = first entry of front0)
     let rep = a.best.expect("代表点存在");
     assert_eq!(rep.values, a.front0[0].values);
-    // best_fitness.score = 代表点首目标折算值(maximize power → 原值)
+    // best_fitness.score = the representative point's first objective folded
+    // value (maximize power → raw value)
     let bf = a.best_fitness.unwrap();
     let power = rep
         .metric_stats
@@ -493,10 +513,10 @@ fn pareto_yaml_loading() {
     assert!(spec.objective.is_none());
     assert_eq!(cfg.players, 200);
 
-    // evolutionary + objectives → 拦截
+    // evolutionary + objectives → rejected
     let bad = yaml.replace("mode: pareto", "mode: evolutionary");
     assert!(crate::scenario::load_optimize_str(&bad).is_err());
-    // pareto + objective → 拦截
+    // pareto + objective → rejected
     let bad = yaml.replace(
         "  objectives:\n",
         "  objective: {metric: win_rate}\n  objectives:\n",

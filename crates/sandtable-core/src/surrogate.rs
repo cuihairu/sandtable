@@ -1,16 +1,24 @@
-//! 随机森林代理(文档 12 章自动寻优增量裁定,2026-10-10)。
+//! Random-forest surrogate (doc ch. 12 automatic-optimization incremental
+//! adjudication, 2026-10-10).
 //!
-//! 裁定要点:GP 需稠密矩阵求逆 + 核超参黑箱;随机森林纯离散树、无线性代数
-//! 依赖,wasm32 兼容;bootstrap 复用 SplitMix64 键派生流,与确定性纪律同构;
-//! 特征重要性直接回答"哪些参数驱动指标",与"字典序非加权"的可解释性同源。
-//! 典型数据 36–152 候选,森林足够。
+//! Adjudication rationale: GP needs dense matrix inversion + opaque kernel
+//! hyperparameters; random forests are pure discrete trees with no linear
+//! algebra dependency and work on wasm32; bootstrap reuses the SplitMix64
+//! key-derivation stream, isomorphic with the determinism discipline;
+//! feature importance directly answers "which parameters drive the metric",
+//! sharing the explainability of "lexicographic, unweighted". Typical data
+//! is 36–152 candidates — a forest is enough.
 //!
-//! 红线:代理**只读 sweep 产物、不进仿真路径**(文档 09 章)。
+//! Red line: the surrogate **only reads sweep artifacts, never enters the
+//! simulation path** (doc ch. 09).
 //!
-//! 确定性:第 t 棵树用 `SweepRng::new(seed ^ t·0x9E37_79B9_7F4A_7C15)`
-//! 做 bootstrap 采样,同种子同森林,线程数无关;回归树不采特征子空间
-//! (全特征找分裂,bootstrap 已供多样性),分裂点取相邻不同值中点、
-//! 最小加权方差、严格 first-found 破平——全链无浮点排序歧义(`total_cmp`)。
+//! Determinism: tree t bootstraps with `SweepRng::new(seed ^
+//! t·0x9E37_79B9_7F4A_7C15)` — same seed, same forest, thread-count
+//! independent. Regression trees do not subsample the feature space (all
+//! features compete for splits; bootstrap already supplies diversity); split
+//! points are midpoints of adjacent distinct values, minimizing weighted
+//! variance, with strict first-found tie-breaking — no floating-point sort
+//! ambiguity anywhere (`total_cmp`).
 
 use std::collections::BTreeMap;
 
@@ -20,33 +28,35 @@ use crate::experiment::MetricKey;
 use crate::sweep::{CandidateResult, CandidateStatus, SweepRng};
 use crate::Error;
 
-/// 训练样本:一行特征 + 目标值。
+/// Training sample: one feature row + target value.
 type TrainingRow = (Vec<f64>, f64);
-/// 特征名表 + 训练行。
+/// Feature-name table + training rows.
 type TrainingData = (Vec<String>, Vec<TrainingRow>);
 
-/// 默认树数(小样本 36–152 候选足够)。
+/// Default tree count (enough for small samples of 36–152 candidates).
 pub const DEFAULT_TREES: u32 = 50;
-/// 默认最大深度。
+/// Default maximum depth.
 pub const DEFAULT_MAX_DEPTH: u32 = 8;
-/// 默认叶最小样本数。
+/// Default minimum samples per leaf.
 pub const DEFAULT_MIN_SAMPLES_LEAF: usize = 2;
-/// 树数上界:spec 随 model.json 回读,是外部输入面;`Vec::with_capacity(trees)`
-/// 按 u32 全量预分配,超界只放大内存与时长(ST-AUD-18)。
+/// Tree-count cap: the spec is read back with model.json — an external input
+/// surface; `Vec::with_capacity(trees)` preallocates the full u32 range, so
+/// an over-cap value only inflates memory and time (ST-AUD-18).
 pub const MAX_TREES: u32 = 1024;
-/// 最大深度上界:递归 `build_tree` 的深度由它控制(ST-AUD-18)。
+/// Maximum-depth cap: bounds the recursive `build_tree` depth (ST-AUD-18).
 pub const MAX_TREE_DEPTH: u32 = 32;
 
-/// 森林超参(显式落模型文件,不藏运行期默认)。
+/// Forest hyperparameters (persisted explicitly in the model file, no hidden
+/// runtime defaults).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SurrogateSpec {
-    /// 树数
+    /// Tree count
     pub trees: u32,
-    /// 最大深度
+    /// Maximum depth
     pub max_depth: u32,
-    /// 叶节点最小样本数
+    /// Minimum samples per leaf node
     pub min_samples_leaf: usize,
-    /// 森林种子:第 t 棵树用 seed ^ t·0x9E37_79B9_7F4A_7C15 派生
+    /// Forest seed: tree t derives from seed ^ t·0x9E37_79B9_7F4A_7C15
     pub seed: u64,
 }
 
@@ -84,7 +94,8 @@ impl SurrogateSpec {
     }
 }
 
-/// 回归树节点:叶存均值,分裂点存(特征下标,阈值),左 = 值 ≤ 阈值。
+/// Regression tree node: a leaf stores the mean; a split stores
+/// (feature index, threshold); left = value ≤ threshold.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TreeNode {
@@ -99,41 +110,50 @@ pub enum TreeNode {
     },
 }
 
-/// 随机森林代理:metric 的预测器 + 特征重要性。
+/// Random-forest surrogate: a predictor for a metric + feature importance.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RandomForest {
-    /// 训练目标指标(snake_case 名,回读提示用)
+    /// Trained target metric (snake_case name, for read-back hints)
     pub metric: String,
-    /// 特征名(参数路径,与训练行 / predict_row 列序一致)
+    /// Feature names (parameter paths, matching the column order of
+    /// training rows / predict_row)
     pub features: Vec<String>,
-    /// 超参(训练时用)
+    /// Hyperparameters (used at training time)
     pub spec: SurrogateSpec,
-    /// 森林
+    /// The forest
     pub forest: Vec<TreeNode>,
-    /// 不纯度重要性(分裂方差削减,归一到和 1;与 features 同序)
+    /// Impurity importance (split variance reduction, normalized to sum 1;
+    /// same order as features)
     pub importance: Vec<f64>,
 }
 
-/// 单点代理预测:森林均值 + 树间分歧包络。
+/// Single-point surrogate prediction: forest mean + between-tree disagreement
+/// envelope.
 ///
-/// 树间分歧是**描述性散布**——同一组参数下全部树各自预测的最小值与最大值,
-/// 回答"这 N 棵树彼此分歧多大",不回答"真值以某概率落在区间内"。因此字段名
-/// 与文档措辞一律不使用 ci / confidence / interval / band,防止下游把它画成
-/// 统计置信带;要置信带只能走内核聚合(`experiment::daily_aggregate_metrics`)。
+/// Between-tree disagreement is a **descriptive spread** — the minimum and
+/// maximum of all trees' individual predictions for the same parameter set.
+/// It answers "how much do these N trees disagree with each other", not
+/// "the true value falls in the interval with some probability". Field names
+/// and documentation therefore never use ci / confidence / interval / band,
+/// so downstream cannot draw it as a statistical confidence band; a real
+/// confidence band can only come from kernel aggregation
+/// (`experiment::daily_aggregate_metrics`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct SurrogatePrediction {
-    /// 森林预测(全树均值,与 [`RandomForest::predict`] 同值)
+    /// Forest prediction (mean of all trees, same value as
+    /// [`RandomForest::predict`])
     pub mean: f64,
-    /// 树间分歧下界(全树最小预测)
+    /// Between-tree disagreement lower bound (minimum tree prediction)
     pub spread_min: f64,
-    /// 树间分歧上界(全树最大预测)
+    /// Between-tree disagreement upper bound (maximum tree prediction)
     pub spread_max: f64,
-    /// 参与预测的树数
+    /// Number of trees participating in the prediction
     pub trees: usize,
 }
 
 impl RandomForest {
-    /// 从 sweep 产物拟合:过滤配置错误候选 → 训练矩阵 → 森林。
+    /// Fit from sweep artifacts: filter config-error candidates → training
+    /// matrix → forest.
     pub fn fit(
         results: &[CandidateResult],
         metric: MetricKey,
@@ -144,8 +164,10 @@ impl RandomForest {
         Self::train(metric.name(), feature_names, rows, spec)
     }
 
-    /// 训练样本数(与 [`Self::fit`] 同一过滤口径)。供绑定层如实标注
-    /// 「N 个候选入训练,其余配置错误/缺指标被内核过滤」,不重算矩阵。
+    /// Training sample count (same filtering as [`Self::fit`]). Lets binding
+    /// layers report honestly "N candidates entered training; the rest were
+    /// filtered by the kernel for config errors / missing metrics" without
+    /// recomputing the matrix.
     pub fn trained_row_count(
         results: &[CandidateResult],
         metric: MetricKey,
@@ -153,7 +175,8 @@ impl RandomForest {
         Ok(training_rows(results, metric)?.1.len())
     }
 
-    /// 纯矩阵训练入口(测试与复用;`fit` 是 sweep 产物的便捷封装)。
+    /// Pure matrix training entry point (for tests and reuse; `fit` is the
+    /// convenience wrapper over sweep artifacts).
     pub fn train(
         metric: &str,
         feature_names: Vec<String>,
@@ -178,10 +201,13 @@ impl RandomForest {
         if rows.iter().any(|r| r.0.len() != width) {
             return Err(Error::Config("surrogate: 训练行特征维数不一致".into()));
         }
-        // 目标值先中心化再训练:未中心化的 Σy²−(Σy)²/n 在大均值小方差时
-        // 两位相减相消,方差削减全是舍入噪声(与 experiment::summarize 的
-        // 中心化口径不一致,ST-AUD-18)。树完成后把均值加回叶值,预测值
-        // 数学上不变;加回按森林序固定遍历,确定性保持。
+        // Center the targets before training: the uncentered
+        // Σy²−(Σy)²/n suffers catastrophic cancellation at large mean /
+        // small variance, leaving variance reduction as pure rounding noise
+        // (inconsistent with experiment::summarize's centered definition,
+        // ST-AUD-18). After the trees are built the mean is added back to
+        // leaf values — predictions are mathematically unchanged; the
+        // add-back walks the forest in fixed order, preserving determinism.
         let mean = rows.iter().map(|(_, y)| *y).sum::<f64>() / rows.len() as f64;
         let rows: Vec<TrainingRow> = rows.into_iter().map(|(x, y)| (x, y - mean)).collect();
         let mut importance = vec![0.0; width];
@@ -199,7 +225,8 @@ impl RandomForest {
         for tree in &mut forest {
             add_leaf_offset(tree, mean);
         }
-        // 方差削减归一(全零 = 无任何分裂,如实保持 0)
+        // Normalize variance reduction (all-zero = no split at all, honestly
+        // kept as 0)
         let total: f64 = importance.iter().sum();
         if total > 0.0 {
             for v in &mut importance {
@@ -215,15 +242,18 @@ impl RandomForest {
         })
     }
 
-    /// 预测:参数按模型特征序组装后取全树均值。
+    /// Predict: assemble parameters in model feature order and take the mean
+    /// over all trees.
     pub fn predict(&self, params: &BTreeMap<String, f64>) -> Result<f64, Error> {
         let row = self.resolve(params)?;
         self.predict_row(&row)
     }
 
-    /// 回读校验(serde 反序列化不会自我校验,model.json 是外部输入面):
-    /// 森林非空、分裂节点特征下标全部落在特征表内、重要性表与特征表同宽。
-    /// 各壳层(CLI / wasm / 桌面)回读模型后先走这一趟再预测。
+    /// Read-back validation (serde deserialization does not self-validate;
+    /// model.json is an external input surface): non-empty forest, split-node
+    /// feature indices all within the feature table, importance table the
+    /// same width as the feature table. Each shell (CLI / wasm / desktop)
+    /// runs this after reading a model back, before predicting.
     pub fn validate(&self) -> Result<(), Error> {
         if self.forest.is_empty() {
             return Err(Error::Config("surrogate: 模型森林为空".into()));
@@ -244,7 +274,8 @@ impl RandomForest {
         Ok(())
     }
 
-    /// 预测 + 树间分歧包络(内核算好 min/max,前端只展示不重算)。
+    /// Prediction + between-tree disagreement envelope (the kernel computes
+    /// min/max; the frontend only displays, never recomputes).
     pub fn predict_envelope(
         &self,
         params: &BTreeMap<String, f64>,
@@ -265,15 +296,18 @@ impl RandomForest {
         })
     }
 
-    /// 单行预测(row 与 [`Self::features`] 同序;先验 API,快于逐候选查表)。
-    /// 行宽必须与特征表一致——训练树按列下标取值,错宽行会越界 panic。
+    /// Single-row prediction (row in [`Self::features`] order; a prior API,
+    /// faster than per-candidate map lookups). The row width must match the
+    /// feature table — trained trees index by column, a wrong-width row
+    /// panics out of bounds.
     pub fn predict_row(&self, row: &[f64]) -> Result<f64, Error> {
         self.check_row(row)?;
         let sum: f64 = self.forest.iter().map(|t| eval_tree(t, row)).sum();
         Ok(sum / self.forest.len() as f64)
     }
 
-    /// 逐树预测(森林分歧度 = 这组值的散布)。
+    /// Per-tree prediction (forest disagreement = the spread of these
+    /// values).
     pub fn tree_values(&self, row: &[f64]) -> Result<Vec<f64>, Error> {
         self.check_row(row)?;
         Ok(self.forest.iter().map(|t| eval_tree(t, row)).collect())
@@ -303,8 +337,9 @@ impl RandomForest {
     }
 }
 
-/// sweep 产物 → 训练矩阵:只收 Ok 候选(配置错误的不进代理);
-/// 参数集必须一致,目标指标必须每候选都有。
+/// Sweep artifacts → training matrix: only Ok candidates enter (config
+/// errors stay out of the surrogate); the parameter set must be identical,
+/// and every candidate must carry the target metric.
 fn training_rows(results: &[CandidateResult], metric: MetricKey) -> Result<TrainingData, Error> {
     let ok: Vec<&CandidateResult> = results
         .iter()
@@ -337,9 +372,12 @@ fn training_rows(results: &[CandidateResult], metric: MetricKey) -> Result<Train
     Ok((features, rows))
 }
 
-/// CART 回归树:停留条件(达限深 / 样本不足以再分 / 目标常数 / 无有效分裂)
-/// 下落叶(均值);否则全特征扫相邻不同值中点,取方差削减最大的分裂。
-/// 把目标均值加回叶值:训练在中心化目标上进行(见 [`RandomForest::train`])。
+/// CART regression tree: falls to a leaf (the mean) on any stopping
+/// condition (depth limit / too few samples to split / constant target / no
+/// valid split); otherwise scans all features at midpoints of adjacent
+/// distinct values, taking the split with the largest variance reduction.
+/// Adds the target mean back into leaf values: training ran on centered
+/// targets (see [`RandomForest::train`]).
 fn add_leaf_offset(node: &mut TreeNode, offset: f64) {
     match node {
         TreeNode::Leaf { value } => *value += offset,
@@ -350,8 +388,9 @@ fn add_leaf_offset(node: &mut TreeNode, offset: f64) {
     }
 }
 
-/// 分裂节点特征下标是否全部落在 `[0, width)`。model.json 是外部输入面,
-/// 越界下标会在 `eval_tree` 索引行向量时 panic(ST-AUD-18)。
+/// Whether all split-node feature indices lie within `[0, width)`.
+/// model.json is an external input surface; an out-of-range index would
+/// panic when `eval_tree` indexes the row vector (ST-AUD-18).
 fn tree_indices_valid(node: &TreeNode, width: usize) -> bool {
     match node {
         TreeNode::Leaf { .. } => true,
@@ -416,9 +455,11 @@ fn partition(
     (left, right)
 }
 
-/// 全特征扫描:按特征排序后,只在相邻**不同**值的中点试分裂(两侧各满足
-/// min_samples_leaf),最小化 SSE 左 + SSE 右(前缀和 O(n) 算);方差削减
-/// 累进 importance(不纯度重要性),严格大于破平 → 先到先得,确定。
+/// Full-feature scan: after sorting by each feature, try splits only at
+/// midpoints of adjacent **distinct** values (both sides satisfying
+/// min_samples_leaf), minimizing SSE left + SSE right (prefix sums, O(n));
+/// variance reduction accumulates into importance (impurity importance),
+/// with strict-greater tie-breaking → first-found wins, deterministic.
 fn best_split(
     rows: &[TrainingRow],
     min_leaf: usize,
@@ -430,9 +471,11 @@ fn best_split(
         .iter()
         .fold((0.0, 0.0), |(s, q), (_, y)| (s + y, q + y * y));
     let parent = total_sumsq - total_sum * total_sum / n as f64;
-    // 最小削减阈值 = 父方差 × f64 舍入余量:滤掉舍入噪声级的伪削减
-    // (目标已中心化,量级健康,此阈值只防全同值样本的退化),破平仍
-    // 严格大于,确定性不变。
+    // Minimum reduction threshold = parent variance × an f64 rounding
+    // margin: filters out reduction-noise at the rounding level (targets are
+    // already centered with a healthy magnitude; this threshold only guards
+    // the degenerate all-identical-values case). Ties still break strictly
+    // greater — determinism unchanged.
     let min_red = parent * 1e-12;
     let mut best: Option<(usize, f64, f64)> = None;
     let mut best_red = 0.0;
@@ -496,7 +539,8 @@ mod tests {
     use super::*;
     use crate::experiment::SampleStats;
 
-    /// 2 特征合成数据:y = 2a + 0.5b(带分段结构让树有事可做)。
+    /// Two-feature synthetic data: y = 2a + 0.5b (piecewise structure gives
+    /// the tree something to do).
     fn synth_rows() -> Vec<(Vec<f64>, f64)> {
         let mut rows = Vec::new();
         for a in [10.0, 30.0, 50.0, 70.0, 90.0, 110.0] {
@@ -508,7 +552,8 @@ mod tests {
         rows
     }
 
-    /// ST-AUD-18:超参上界——spec 随 model.json 回读,是外部输入面。
+    /// ST-AUD-18: hyperparameter caps — the spec is read back with
+    /// model.json, an external input surface.
     #[test]
     fn spec_caps_trees_and_depth() {
         let mut spec = SurrogateSpec::new(1);
@@ -523,7 +568,8 @@ mod tests {
         assert!(spec.validate().is_ok(), "边界值应放行");
     }
 
-    /// ST-AUD-18:predict_row / tree_values 校验行宽——错宽行会越界索引。
+    /// ST-AUD-18: predict_row / tree_values validate row width — a
+    /// wrong-width row indexes out of bounds.
     #[test]
     fn predict_row_rejects_wrong_width() {
         let model = RandomForest::train(
@@ -540,8 +586,9 @@ mod tests {
         assert!(model.tree_values(&[1.0, 2.0]).is_ok());
     }
 
-    /// ST-AUD-18:回读模型校验分裂节点特征下标越界(模拟损坏 / 被篡改的
-    /// model.json;serde 反序列化不会自我校验)。
+    /// ST-AUD-18: read-back validation rejects out-of-range split-node
+    /// feature indices (simulating a corrupted / tampered model.json; serde
+    /// deserialization does not self-validate).
     #[test]
     fn model_json_feature_index_out_of_range_rejected() {
         let mut model = RandomForest::train(
@@ -567,7 +614,7 @@ mod tests {
         let back: RandomForest = serde_json::from_str(&json).unwrap();
         let err = back.validate().unwrap_err();
         assert!(err.to_string().contains("特征下标"), "{err}");
-        // 未篡改的模型校验通过
+        // An untampered model validates fine
         let clean = RandomForest::train(
             "win_rate",
             vec!["x".into()],
@@ -578,9 +625,10 @@ mod tests {
         assert!(clean.validate().is_ok());
     }
 
-    /// ST-AUD-18:大均值小方差目标——未中心化的 Σy²−(Σy)²/n 在 ~1e9 量级
-    /// 两位相减相消,方差削减全是舍入噪声,树分裂不出 {0,1} 差;中心化后
-    /// 削减恢复健康量级。
+    /// ST-AUD-18: large-mean small-variance targets — the uncentered
+    /// Σy²−(Σy)²/n cancels catastrophically at ~1e9 magnitudes, variance
+    /// reduction is pure rounding noise, and the tree cannot split the
+    /// {0,1} difference; centering restores a healthy reduction magnitude.
     #[test]
     fn large_mean_small_variance_targets_still_split() {
         let rows: Vec<(Vec<f64>, f64)> = (1..=8)
@@ -673,14 +721,14 @@ mod tests {
             SurrogateSpec::new(11),
         )
         .unwrap();
-        // 训练内 MAE 远小于目标值域(≈200)
+        // In-training MAE far below the target range (≈200)
         let mae: f64 = rows
             .iter()
             .map(|(x, y)| (model.predict_row(x).unwrap() - y).abs())
             .sum::<f64>()
             / rows.len() as f64;
         assert!(mae < 20.0, "训练内 MAE {} 过大", mae);
-        // 主驱动特征 a 的重要性压过 b
+        // The main driver feature a outweighs b in importance
         assert!(
             model.importance[0] > model.importance[1],
             "importance = {:?}",
@@ -725,7 +773,8 @@ mod tests {
         );
         assert_eq!(env.trees, model.forest.len(), "树数 = 森林规模");
 
-        // 常数森林:全部树同一叶值,分歧包络退化为单点(min == max == mean)
+        // Constant forest: every tree holds the same leaf value; the
+        // disagreement envelope degenerates to a point (min == max == mean)
         let const_rows: Vec<(Vec<f64>, f64)> = (0..8).map(|i| (vec![i as f64], 7.0)).collect();
         let constant = RandomForest::train(
             "win_rate",
@@ -739,7 +788,9 @@ mod tests {
         assert_eq!(cenv.spread_min, cenv.spread_max, "常数森林无分歧");
         assert_eq!(cenv.spread_min, cenv.mean, "无分歧时包络 = 均值");
 
-        // 字段名锁定:树间分歧不得被序列化成置信区间语义(下游会据此画置信带)
+        // Field-name lock: between-tree disagreement must not serialize with
+        // confidence-interval semantics (downstream would draw a confidence
+        // band from it)
         let text = serde_json::to_string(&env).unwrap();
         assert!(
             !text.contains("ci")
@@ -750,9 +801,9 @@ mod tests {
         );
         assert!(text.contains("spread_min") && text.contains("spread_max"));
 
-        // 缺特征:与 predict 同一错误通道(不静默补 0)
+        // Missing feature: same error channel as predict (no silent zero-fill)
         assert!(model.predict_envelope(&BTreeMap::new()).is_err());
-        // 训练行原数据不被包络调用改动
+        // The original training rows are not mutated by envelope calls
         assert_eq!(rows.len(), 18);
     }
 
@@ -773,13 +824,13 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0], (vec![1.0, 2.0], 0.5));
 
-        // 参数集不一致 → 报错
+        // Mismatched parameter sets → error
         let bad = vec![
             cand(&[("a", 1.0)], 0.5),
             cand(&[("a", 1.0), ("b", 2.0)], 0.6),
         ];
         assert!(training_rows(&bad, MetricKey::WinRate).is_err());
-        // 缺指标 → 报错
+        // Missing metric → error
         let no_metric = vec![CandidateResult {
             values: cand(&[("a", 1.0)], 0.0).values,
             status: CandidateStatus::Ok,
@@ -787,7 +838,7 @@ mod tests {
             target_outcomes: Vec::new(),
         }];
         assert!(training_rows(&no_metric, MetricKey::WinRate).is_err());
-        // 全配置错误 → 报错
+        // All config errors → error
         let all_bad = vec![CandidateResult {
             values: cand(&[("a", 1.0)], 0.0).values,
             status: CandidateStatus::ConfigError("越界".into()),

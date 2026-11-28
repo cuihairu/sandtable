@@ -1,56 +1,66 @@
-//! 指标字典(todo「KPI 与模板」:指标字典、记录计算口径和版本)。
+//! Metric dictionary (todo "KPI and templates": the metric dictionary,
+//! recording computation conventions and versions).
 //!
-//! 本表是**内置指标机器可判定口径的事实源**:量纲、显示收口小数位、
-//! 是否有不可用情形、可用性门槛(天数 / 结构依赖)。显示名与译词留在
-//! 前端 locale 显示层(中文不出内核);可用性原因原文仍走
-//! [`crate::experiment::MetricKey::unavailable_reason`](内核中文,进错误
-//! 通道原样透传),字典只给门槛参数,两套规则的一致性由测试锁定。
+//! This table is the **machine-decidable source of truth for built-in metric
+//! conventions**: dimension, display-rounding decimals, whether unavailable
+//! situations exist, availability gates (days / structural dependencies).
+//! Display names and translations stay in the frontend locale display layer
+//! (no Chinese leaves the kernel); the raw availability-reason text still
+//! flows through
+//! [`crate::experiment::MetricKey::unavailable_reason`] (kernel Chinese,
+//! passed verbatim through the error channel); the dictionary only supplies
+//! gate parameters, and tests lock the two rule sets into agreement.
 
 use serde::Serialize;
 
 use crate::experiment::MetricKey;
 
-/// 指标字典契约版本。条目语义(量纲 / 小数位 / 门槛)变化时递增,
-/// 随报告与导出记录(与 [`crate::MODEL_VERSION`] 并列)。
+/// Metric dictionary contract version. Bumped when entry semantics
+/// (dimension / decimals / gates) change; recorded with reports and exports
+/// (alongside [`crate::MODEL_VERSION`]).
 pub const METRIC_DICT_VERSION: &str = "1";
 
-/// 量纲口径:`ratio` = 内核 0–1 比例(×100 只发生在显示层 fmtPercent,
-/// 数据通道不换算);`value` = 绝对量(计数 / 额度,不换算)。
+/// Dimension conventions: `ratio` = kernel 0–1 proportion (×100 happens only
+/// in the display layer's fmtPercent; the data channel never rescales);
+/// `value` = absolute quantity (counts / amounts, never rescaled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MetricKind {
-    /// 比例口径(0–1)
+    /// Ratio convention (0–1)
     Ratio,
-    /// 绝对量口径
+    /// Absolute-quantity convention
     Value,
 }
 
-/// 单条指标定义:机器可判定的口径事实。
+/// One metric definition: machine-decidable convention facts.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MetricDefinition {
-    /// 内核 ID(= [`MetricKey::name`],与 CSV 列名、sweep.json 约束名同口径)
+    /// Kernel ID (= [`MetricKey::name`], same convention as CSV column names
+    /// and sweep.json constraint names)
     pub id: &'static str,
-    /// 量纲口径(决定显示层是否 ×100)
+    /// Dimension convention (decides whether the display layer ×100s)
     pub kind: MetricKind,
-    /// 显示收口小数位(不改底层数值)
+    /// Display-rounding decimals (never changes the underlying value)
     pub decimals: u8,
-    /// 存在不可用的运行情形(缺席不填 0,显示「不可用」)
+    /// Unavailable run situations exist (missing is not filled with 0;
+    /// displayed as "unavailable")
     pub optional: bool,
-    /// 可用性门槛:需要的最少运行天数(0 = 无天数门槛)
+    /// Availability gate: minimum run days required (0 = no day gate)
     pub days_required: u32,
-    /// 可用性门槛:需要 `model.gacha` 配置
+    /// Availability gate: requires the `model.gacha` config
     pub requires_gacha: bool,
-    /// 可用性门槛:需要 `model.loot` 配置
+    /// Availability gate: requires the `model.loot` config
     pub requires_loot: bool,
 }
 
-/// 全量字典。顺序 = [`MetricKey::ALL`] 声明序,与 CSV 列序、白名单同序。
+/// The full dictionary. Order = [`MetricKey::ALL`] declaration order, same
+/// as the CSV column order and the whitelist.
 pub fn metric_definitions() -> Vec<MetricDefinition> {
     MetricKey::ALL.iter().map(|key| definition(*key)).collect()
 }
 
-/// 字典契约:每个 [`MetricKey`] 恰一条,门槛与
-/// [`MetricKey::unavailable_reason`] 的 match 分支逐条对应。
+/// Dictionary contract: exactly one entry per [`MetricKey`], with gates
+/// matching [`MetricKey::unavailable_reason`]'s match branches one by one.
 fn definition(key: MetricKey) -> MetricDefinition {
     use MetricKind::{Ratio, Value};
     match key {
@@ -94,8 +104,9 @@ fn definition(key: MetricKey) -> MetricDefinition {
             id: "power_p50",
             kind: Value,
             decimals: 1,
-            // extract 签名是 Option,但快照只在 SNAPSHOT_DAYS 落点、day 1
-            // 必在其中,任何合法天数都至少有一次快照,故无不可用情形。
+            // extract's signature is Option, but snapshots only land on
+            // SNAPSHOT_DAYS and day 1 is always among them, so any legal day
+            // count has at least one snapshot — no unavailable situation.
             optional: false,
             days_required: 0,
             requires_gacha: false,
@@ -131,9 +142,11 @@ fn definition(key: MetricKey) -> MetricDefinition {
     }
 }
 
-/// 按字典门槛判定「该配置下此指标是否有不可用情形」。
-/// 与 [`MetricKey::unavailable_reason`] 判 **是否存在原因**(同一套门槛),
-/// 文案仍以 `unavailable_reason` 为准;两者不一致由测试锁定。
+/// Decide from the dictionary gates whether this metric has unavailable
+/// situations under the given config.
+/// Mirrors [`MetricKey::unavailable_reason`]'s **existence-of-a-reason**
+/// verdict (same gate set); the message text remains
+/// `unavailable_reason`'s authority; tests lock the two into agreement.
 pub fn is_gated(def: &MetricDefinition, cfg: &crate::config::SimConfig) -> bool {
     (def.days_required > 0 && cfg.days < def.days_required)
         || (def.requires_gacha && cfg.gacha.is_none())
@@ -146,7 +159,8 @@ mod tests {
     use crate::config::SimConfig;
     use crate::metrics::SNAPSHOT_DAYS;
 
-    /// 构造一个最小配置(days / gacha / loot 三轴),其余字段走内核缺省。
+    /// Build a minimal config over the three axes (days / gacha / loot);
+    /// other fields take the kernel defaults.
     fn cfg(days: u32, gacha: bool, loot: bool) -> SimConfig {
         let yaml = format!(
             "schema_version: '1'\nscenario: {{population: 40, duration: '{days}d', seed: 7}}\n",
@@ -161,8 +175,10 @@ mod tests {
         if !loot {
             cfg.loot = None;
         } else {
-            // 默认 LootConfig 无奖励;构造一个带金币型奖励的配置,使
-            // 「loot 在场且可测」在测试里代表金币掉落口径(与既有断言一致)。
+            // The default LootConfig has no rewards; build a config with a
+            // gold-type reward so "loot present and measurable" represents
+            // the gold-drop convention in tests (consistent with existing
+            // assertions).
             use crate::config::{LootConfig, LootReward, LootTableConfig};
             let mut tables = std::collections::BTreeMap::new();
             tables.insert(
@@ -193,7 +209,8 @@ mod tests {
             want,
             "字典顺序 = MetricKey::ALL 声明序(与 CSV 列序、KPI 白名单同序)"
         );
-        // 每条 id 都能被 parse 认回,且回到的就是同一枚举项(无别名歧义)
+        // Every id round-trips through parse back to the same enum item (no
+        // alias ambiguity)
         for (def, key) in defs.iter().zip(MetricKey::ALL.iter()) {
             assert_eq!(MetricKey::parse(def.id), Some(*key), "id 与枚举项一一对应");
         }
@@ -247,7 +264,8 @@ mod tests {
 
     #[test]
     fn dictionary_gates_agree_with_kernel_reasons() {
-        // 配置矩阵:天数 2/3/7 × gacha/loot 各两态,足以覆盖全部门槛分支
+        // Config matrix: days 2/3/7 × gacha/loot each two states — enough to
+        // cover every gate branch
         for days in [2u32, 3, 7] {
             for gacha in [true, false] {
                 for loot in [true, false] {
@@ -269,7 +287,8 @@ mod tests {
 
     #[test]
     fn reason_text_carries_the_dictionary_thresholds() {
-        // 天数门槛的原文要点名 id 与阈值,与字典字段同值
+        // The day-gate reason text must name the id and threshold, matching
+        // the dictionary fields
         for (key, days_required) in [
             (MetricKey::RetentionD7, 7u32),
             (MetricKey::RetentionD3, 3u32),
@@ -297,7 +316,7 @@ mod tests {
             MetricKey::LootGoldPerPlayer.unavailable_reason(&loot),
             Some("loot_gold_per_player 需要 model.loot 配置,当前未配置"),
         );
-        // 门槛全过:全部可用
+        // All gates pass: everything available
         let full = cfg(7, true, true);
         assert!(MetricKey::ALL
             .iter()
@@ -306,7 +325,8 @@ mod tests {
 
     #[test]
     fn power_p50_needs_at_least_the_day_one_snapshot() {
-        // optional=false 的依据:快照只落 SNAPSHOT_DAYS,而 day 1 必在其中
+        // Rationale for optional=false: snapshots only land on SNAPSHOT_DAYS,
+        // and day 1 is always among them
         assert!(SNAPSHOT_DAYS.contains(&1u32), "day 1 必须在快照日集合内");
         let def = definition(MetricKey::PowerP50Final);
         assert!(

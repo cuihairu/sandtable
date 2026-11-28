@@ -1,6 +1,8 @@
-// Windows 发布版按 GUI 子系统启动,根除启动时带出的控制台黑窗(debug 保留控制台便于看日志)
+// Windows release builds start as the GUI subsystem, eliminating the
+// console black window at launch (debug keeps the console for logs)
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// 薄壳:逻辑在 lib.rs(桌面壳 Phase 7,core path 直连不经 wasm 边界)
+// Thin shell: logic lives in lib.rs (desktop shell Phase 7, direct core
+// path without crossing the wasm boundary)
 fn main() {
     sandtable_desktop_lib::run()
 }

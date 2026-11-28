@@ -1,12 +1,16 @@
-//! 适应度面(文档 12/15 章):字典序 Fitness(硬约束 pass 数主键)与约束感知非支配 ParetoFit + NSGA-II 式分层辅助。
+//! Fitness surface (doc ch. 12/15): lexicographic Fitness (hard-constraint
+//! pass count as primary key) and constraint-aware non-dominated ParetoFit,
+//! plus NSGA-II-style stratification helpers.
 
 use super::spec::{Direction, Objective};
 use crate::sweep::{CandidateResult, CandidateStatus, ConstraintVerdict, TargetKind};
 use serde::Serialize;
 
-/// 适应度(字典序,文档 12 章):hard 约束 pass 数主键,objective 次键
-/// (方向已折算为越大越好)。配置错误候选 hard_pass 记 0、score 记 −∞ 垫底
-/// ——不静默、不崩溃,但也不让坏配置参与选择。
+/// Fitness (lexicographic, doc ch. 12): hard-constraint pass count as the
+/// primary key, objective as the secondary key
+/// (direction already folded to larger-is-better). Config-error candidates
+/// get hard_pass 0 and score −∞, sinking to the bottom
+/// — not silent, not crashing, but bad configs never enter selection.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Serialize)]
 pub struct Fitness {
     pub hard_pass: u32,
@@ -39,7 +43,8 @@ impl Fitness {
                         Direction::Maximize => v,
                         Direction::Minimize => -v,
                     },
-                    // 指标提不出(run_metrics 缺失):同配置错误的处置,垫底
+                    // Metric unavailable (missing from run_metrics): treated
+                    // like a config error, sinks to the bottom
                     None => f64::NEG_INFINITY,
                 }
             }
@@ -48,15 +53,19 @@ impl Fitness {
     }
 
     pub(super) fn better(self, other: Fitness) -> bool {
-        // 字典序:主键严格大,或主键同分次键严格大(NaN 不参与,score 均有限)
+        // Lexicographic: primary key strictly larger, or equal primary key
+        // with strictly larger secondary key (no NaN involved; scores are
+        // all finite)
         self.hard_pass > other.hard_pass
             || (self.hard_pass == other.hard_pass && self.score > other.score)
     }
 }
 
-/// Pareto 适应度(字典序,文档 12 章):hard_pass 分层 → 层内非支配层级
-/// (rank 小者优)→ 拥挤距离(大者优,保多样性)。配置错误候选 rank 记
-/// u32::MAX、crowding 记 −∞ 垫底——同进化模式的处置,不静默不崩溃。
+/// Pareto fitness (lexicographic, doc ch. 12): hard_pass tiers → non-domination
+/// rank within a tier (lower rank wins) → crowding distance (larger wins,
+/// preserving diversity). Config-error candidates get rank u32::MAX and
+/// crowding −∞, sinking to the bottom — same handling as evolutionary mode,
+/// not silent, not crashing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ParetoFit {
     pub hard_pass: u32,
@@ -65,8 +74,9 @@ pub struct ParetoFit {
 }
 
 impl ParetoFit {
-    /// 个体层只算 hard_pass;rank / crowding 由 [`rank_and_crowd`] 在种群层
-    /// 统一算(层级与拥挤距离都是种群相对量)。
+    /// The individual layer only computes hard_pass; rank / crowding are
+    /// computed by [`rank_and_crowd`] at the population level
+    /// (rank and crowding are both population-relative quantities).
     pub(super) fn of(r: &CandidateResult, _objectives: &[Objective]) -> ParetoFit {
         if matches!(r.status, CandidateStatus::ConfigError(_)) {
             return ParetoFit {
@@ -87,7 +97,9 @@ impl ParetoFit {
         }
     }
 
-    /// 目标值(方向已折算为越大越好;指标提不出记 −∞,同进化模式)。
+    /// Objective values (direction already folded to larger-is-better; a
+    /// metric that cannot be extracted is recorded as −∞, same as
+    /// evolutionary mode).
     pub(super) fn objective_values(r: &CandidateResult, objectives: &[Objective]) -> Vec<f64> {
         objectives
             .iter()
@@ -109,8 +121,10 @@ impl ParetoFit {
     }
 }
 
-/// 非支配排序(O(n²),种群规模足够):返回每个候选的层级(0 = 前沿 0)。
-/// 支配定义:所有目标不差且至少一个严格好(−∞ 参与比较,同值不算严格好)。
+/// Non-dominated sorting (O(n²), sufficient at population scale): returns the
+/// stratum of each candidate (0 = front 0).
+/// Domination: not worse on every objective and strictly better on at least
+/// one (−∞ participates in comparison; equal values are not strictly better).
 fn pareto_ranks(values: &[Vec<f64>]) -> Vec<u32> {
     let n = values.len();
     let mut ranks = vec![0u32; n];
@@ -141,8 +155,10 @@ pub(super) fn dominates(a: &[f64], b: &[f64]) -> bool {
     not_worse && strictly
 }
 
-/// 拥挤距离(NSGA-II 式,按层级分组):每目标排序后边界点记 ∞,内部点累加
-/// 归一化间距;单点层记 ∞。同层内只作破平键,不影响层级。
+/// Crowding distance (NSGA-II style, grouped by stratum): after sorting per
+/// objective, boundary points are ∞ and interior points accumulate
+/// normalized spacings; a single-point stratum is ∞. Used only as a
+/// tie-breaking key within a stratum, never affects strata.
 fn crowding_distances(values: &[Vec<f64>], ranks: &[u32]) -> Vec<f64> {
     let n = values.len();
     let mut crowd = vec![0.0f64; n];
@@ -188,9 +204,12 @@ fn crowding_distances(values: &[Vec<f64>], ranks: &[u32]) -> Vec<f64> {
     crowd
 }
 
-/// 种群层 Pareto 评估:hard_pass 分层 → 层内 rank + crowding。
-/// 配置错误候选(rank u32::MAX)直接垫底,不参与排序。
-/// 排序是种群相对量:O(n²) 每层(典型种群几十,仿真成本占大头)。
+/// Population-level Pareto evaluation: hard_pass tiers → rank + crowding
+/// within a tier.
+/// Config-error candidates (rank u32::MAX) sink straight to the bottom and
+/// do not participate in sorting.
+/// Sorting is population-relative: O(n²) per tier (populations are typically
+/// dozens; simulation cost dominates).
 pub(super) fn rank_and_crowd(
     results: &[CandidateResult],
     objectives: &[Objective],

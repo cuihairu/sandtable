@@ -1,23 +1,33 @@
-//! 参数寻优(文档 12 章自动寻优节,Phase 8 点火):从扫描"人选方向,机器
-//! 验证"升级到"机器在多维空间里找可行点"——平衡推荐遗留的"多参数联合
-//! 可行域需要代理模型或优化器"由此接上。
+//! Parameter optimization (doc ch. 12 auto-optimization section, Phase 8
+//! ignition): upgrades sweeps from "human picks a direction, machine
+//! verifies" to "machine finds feasible points in a multidimensional space"
+//! — picking up the balance-recommendation leftover that "joint multi-parameter
+//! feasible regions need a surrogate or optimizer".
 //!
-//! 两种模式(2026-10-10 裁定,见 docs 12 非目标节):
+//! Two modes (ruled 2026-10-10, see doc ch. 12 non-objective section):
 //!
-//! - **进化算法**(evolutionary):初始种群均匀采样 → 锦标赛选择 × 逐维
-//!   均匀交叉 × 均匀变异 × 精英保留。适应度是**字典序**(hard 约束 pass
-//!   数主键,objective 指标次键),不是加权分——可解释性优先(文档 15 章
-//!   排名与评分的同一条纪律);
-//! - **Pareto 多目标**(pareto,裁定 = 约束感知非支配排序):hard_pass
-//!   分层 → 层内非支配层级(NSGA-II 式)→ 拥挤距离破平。加权求和被拒绝,
-//!   前沿本身即答案;"最优"= 前沿 0 中拥挤距离最大者(代表点),全前沿
-//!   落 [`OptimResult::front0`]。
+//! - **Evolutionary algorithm**: initial population sampled uniformly →
+//!   tournament selection × per-dimension uniform crossover × uniform mutation
+//!   × elite retention. Fitness is **lexicographic** (hard-constraint pass
+//!   count as primary key, objective metric as secondary key), not a weighted
+//!   score — interpretability first (the same discipline as ranking and
+//!   scoring in doc ch. 15);
+//! - **Pareto multi-objective** (ruled = constraint-aware non-dominated
+//!   sorting): hard_pass tiers → non-domination stratum within a tier
+//!   (NSGA-II style) → crowding distance for tie-breaking. Weighted sums were
+//!   rejected; the front itself is the answer; "optimal" = the point with
+//!   the largest crowding distance on front 0 (the representative point),
+//!   with the whole front in [`OptimResult::front0`].
 //!
-//! 确定性:采样 / 选择 / 交叉 / 变异全部绑 `base_seed` 派生流,同配置同
-//! 结果,线程数无关(文档 12 章纪律)。代间串行是算法语义,不是性能欠账;
-//! 变异用均匀扰动而非高斯——正态随机属随机函数 R3 分期,寻优不越界抢依赖。
+//! Determinism: sampling / selection / crossover / mutation all bind to a
+//! stream derived from `base_seed`; same config, same result, independent of
+//! thread count (doc ch. 12 discipline). Serial generations are algorithm
+//! semantics, not a performance debt; mutation uses uniform perturbation
+//! rather than Gaussian — normal randomness belongs to random-function R3
+//! staging, and optimization does not reach past its dependency boundary.
 //!
-//! Bayesian 的代理模型已裁定随机森林(GP 留后续,docs 12 非目标节),另行实施。
+//! The Bayesian surrogate has been ruled to be a random forest (GP deferred;
+//! doc ch. 12 non-objective section), implemented separately.
 
 mod engine;
 mod fitness;

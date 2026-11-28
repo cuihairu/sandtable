@@ -1,12 +1,14 @@
-//! 扫描命令域(桌面壳):计划 / 单候选 / 推荐(复用扫描数据)。
+//! Sweep command domain (desktop shell): planning / single candidate /
+//! recommendation (reusing sweep data).
 
 use crate::sim::check_sweep_budget;
 
-/// 扫描计划:实验 YAML → `{config_hash, players, days, base_seed, replicates,
-/// mode, axes, candidates, targets, sims}`(无 Web 预算门,桌面按
-/// [`crate::sim::MAX_DESKTOP_SIM_WORK`] 收紧;候选上限在 SweepSpec::validate
-/// 内);与 wasm sweep_plan 同构。ST-AUD-19 / I-019:预算账在 `plan()` **之前**
-/// 先算(candidate_count 纯计数不物化)。
+/// Sweep plan: experiment YAML → `{config_hash, players, days, base_seed,
+/// replicates, mode, axes, candidates, targets, sims}` (no Web budget gate;
+/// the desktop tightens it via [`crate::sim::MAX_DESKTOP_SIM_WORK`], and the
+/// candidate cap lives in SweepSpec::validate); isomorphic with wasm
+/// sweep_plan. ST-AUD-19 / I-019: budget accounting runs **before** `plan()`
+/// (candidate_count is a pure count, no materialization).
 #[tauri::command]
 pub(crate) fn sweep_plan(
     yaml: String,
@@ -40,8 +42,9 @@ pub(crate) fn sweep_plan(
     }))
 }
 
-/// 单候选运行:`run_candidate` 转发(应用参数 → validate → R replicate →
-/// 汇总 → 约束判定);与 wasm sweep_candidate 同构。
+/// Single-candidate run: forwards to `run_candidate` (apply params →
+/// validate → R replicates → aggregate → constraint verdict); isomorphic
+/// with wasm sweep_candidate.
 pub(crate) fn sweep_candidate_impl(
     yaml: &str,
     replicates: u32,
@@ -54,7 +57,8 @@ pub(crate) fn sweep_candidate_impl(
         .map_err(|e| format!("配置错误: {e}"))?;
     spec.replicates = replicates;
     spec.validate().map_err(|e| format!("配置错误: {e}"))?;
-    // 单候选同样吃驻留内存门(R × days)与单份工作量门(R × players × days)
+    // A single candidate faces the same resident-memory gate (R × days)
+    // and single-work gate (R × players × days)
     check_sweep_budget(1, replicates, cfg.players, cfg.days)?;
     let values: std::collections::BTreeMap<String, f64> = serde_json::from_str(values_json)
         .map_err(|e| format!("参数错误: 候选参数解析失败: {e}"))?;
@@ -62,10 +66,13 @@ pub(crate) fn sweep_candidate_impl(
         .map_err(|e| format!("候选结果序列化失败: {e}"))
 }
 
-/// 单候选运行(异步):replicate 循环在 core `run_candidate` 内部,进度与
-/// 取消不在本命令粒度——扫描的候选级进度/中止由前端在候选循环边界处理,
-/// 候选内 replicate 级控制需内核暴露观测面,刻意不做(与内核解耦)。
-/// 异步化只为长候选不占主线程。
+/// Single-candidate run (async): the replicate loop lives inside core
+/// `run_candidate`, so progress and cancellation are not at this command's
+/// granularity — candidate-level sweep progress / abort is handled by the
+/// frontend at candidate-loop boundaries; replicate-level control within a
+/// candidate would require a kernel observation surface and is deliberately
+/// omitted (keeping the kernel decoupled). Async is only so long candidates
+/// don't block the main thread.
 #[tauri::command]
 pub(crate) async fn sweep_candidate(
     yaml: String,
@@ -79,8 +86,10 @@ pub(crate) async fn sweep_candidate(
     .unwrap_or_else(|e| Err(format!("候选任务被中断: {e}")))
 }
 
-/// 推荐:敏感性矩阵(OAT)+ 单轴推荐区间,零额外仿真;MVP 红线:仅单参数轴
-/// (与 CLI recommend / wasm sweep_recommend 同源拒绝)。
+/// Recommendation: sensitivity matrix (OAT) + single-axis recommended
+/// range, zero extra simulation; MVP red line: a single parameter axis only
+/// (rejected from the same source as CLI recommend / wasm
+/// sweep_recommend).
 #[tauri::command]
 pub(crate) fn sweep_recommend(
     yaml: String,

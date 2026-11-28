@@ -1,19 +1,23 @@
-//! 配置与指标命令域(桌面壳):加载 / 校验 / 参数读写 / KPI 编译求值 /
-//! A/B 对照 / 每日聚合 / 指标字典。
+//! Config and metric command domain (desktop shell): load / validate /
+//! param read-write / KPI compile-evaluate / A/B comparison / daily
+//! aggregation / metric dictionary.
 
-/// 加载 + 校验(错误前缀与 wasm 绑定同源,前端处理一致)。
+/// Load + validate (error prefixes share one source with the wasm bindings,
+/// so the frontend handles them uniformly).
 pub(crate) fn load(yaml: &str) -> Result<sandtable_core::config::SimConfig, String> {
     let cfg = sandtable_core::scenario::load_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
     sandtable_core::config::validate(&cfg).map_err(|e| format!("配置错误: {e}"))?;
     Ok(cfg)
 }
 
-/// 校验配置:`{config_hash, players, days, schema_version, model_version}`;
-/// 与 wasm validate_config 逐字段同构。
+/// Validate config: `{config_hash, players, days, schema_version,
+/// model_version}`; field-by-field isomorphic with wasm validate_config.
 #[tauri::command]
 pub(crate) fn validate_config(yaml: String) -> Result<serde_json::Value, String> {
-    // 校验通道接受实验 YAML(sweep / optimize 节摘出),与 wasm
-    // validate_config 同口径;执行入口(run 等)仍走 load 只收场景 YAML。
+    // The validation channel accepts experiment YAML (sweep / optimize
+    // sections included), same convention as wasm validate_config; the
+    // execution entries (run etc.) still go through load, which takes scene
+    // YAML only.
     let cfg =
         sandtable_core::scenario::load_config_str(&yaml).map_err(|e| format!("配置错误: {e}"))?;
     sandtable_core::config::validate(&cfg).map_err(|e| format!("配置错误: {e}"))?;
@@ -26,18 +30,22 @@ pub(crate) fn validate_config(yaml: String) -> Result<serde_json::Value, String>
     }))
 }
 
-/// 参数定义注册表:静态全量 {path, kind, default, desc}(WB-03.04),
-/// 与 wasm param_registry 逐字段同构(core 直连,不经 wasm 边界)。
+/// Parameter definition registry: the static full set of {path, kind,
+/// default, desc} (WB-03.04), field-by-field isomorphic with wasm
+/// param_registry (direct core link, never crossing the wasm boundary).
 #[tauri::command]
 pub(crate) fn param_registry() -> serde_json::Value {
     serde_json::json!(sandtable_core::registry::all().cloned().collect::<Vec<_>>())
 }
 
-/// 当前配置数值读取:{path: 当前生效值}(WB-03.05),与 wasm param_values
-/// 同构——数值槽逐路径 read_numeric;非数值槽缺键 ≠ 0;loot/gacha 未配置
-/// 返回内核真实生效缺省,不拿注册表 default 补值。u64 槽位走无损通道
-/// (WB-03.08):≤ 2^53−1 是 JSON 数字,超出 JS 安全整数以十进制字符串
-/// 无损表达,不静默舍入。
+/// Read current config values: {path: currently effective value}
+/// (WB-03.05), isomorphic with wasm param_values — numeric slots read via
+/// read_numeric per path; a missing non-numeric key ≠ 0; when loot/gacha is
+/// unconfigured the kernel's actually-effective default is returned, never
+/// back-filled from the registry default. u64 slots go through a lossless
+/// channel (WB-03.08): ≤ 2^53−1 is a JSON number, beyond the JS
+/// safe-integer range values are expressed losslessly as decimal strings,
+/// never silently rounded.
 #[tauri::command]
 pub(crate) fn param_values(yaml: String) -> Result<serde_json::Value, String> {
     const MAX_SAFE: u64 = 9_007_199_254_740_991;
@@ -60,9 +68,11 @@ pub(crate) fn param_values(yaml: String) -> Result<serde_json::Value, String> {
     Ok(serde_json::Value::Object(out))
 }
 
-/// 数值参数应用:内核寻址 apply_numeric 单条编辑,应用后重验(显式性契约
-/// 在编辑期报错,如半配置 loot),返回应用后 config_hash 与回读值
-/// (WB-03.06),与 wasm param_apply 同构。
+/// Apply a numeric param: a single kernel-addressed apply_numeric edit,
+/// re-validated after apply (the explicitness contract errors during the
+/// edit, e.g. a half-configured loot), returning the post-apply
+/// config_hash and the read-back value (WB-03.06), isomorphic with wasm
+/// param_apply.
 #[tauri::command]
 pub(crate) fn param_apply(
     yaml: String,
@@ -82,8 +92,9 @@ pub(crate) fn param_apply(
     }))
 }
 
-/// KPI 可用性:内核 MetricKey::ALL 逐项 unavailable_reason,返回
-/// [{metric, reason}](空 = 全部可用)(WB-03.09),与 wasm 同构。
+/// KPI availability: unavailable_reason for every kernel MetricKey::ALL
+/// entry, returning [{metric, reason}] (empty = all available) (WB-03.09),
+/// isomorphic with wasm.
 #[tauri::command]
 pub(crate) fn kpi_availability(yaml: String) -> Result<serde_json::Value, String> {
     let cfg = load(&yaml)?;
@@ -98,10 +109,13 @@ pub(crate) fn kpi_availability(yaml: String) -> Result<serde_json::Value, String
     ))
 }
 
-/// A/B 统计比较(WB-03.10):双臂 YAML + 双臂已跑 results JSON 进内核,
-/// 成对前提与指标可用性由 core::experiment::compare_arms 显式判定,
-/// 配对统计结论内核直出,前端不另算(WB-03.11),与 wasm ab_compare 同构。
-/// 指标名 / results JSON 解析失败是 参数错误,其余走 配置错误 通道。
+/// A/B statistical comparison (WB-03.10): both arms' YAML + already-run
+/// results JSON go into the kernel; pairing preconditions and metric
+/// availability are judged explicitly by core::experiment::compare_arms,
+/// the paired statistical conclusion comes straight from the kernel, and
+/// the frontend computes nothing extra (WB-03.11), isomorphic with wasm
+/// ab_compare. Metric-name / results-JSON parse failures are parameter
+/// errors; everything else goes through the config-error channel.
 #[tauri::command]
 pub(crate) fn ab_compare(
     base_yaml: String,
@@ -129,10 +143,13 @@ pub(crate) fn ab_compare(
     serde_json::to_value(&comparison).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 逐日跨 replicate 聚合(P2 内核导出面):同一候选多份已跑 results JSON
-/// 进内核,天数交集、可选字段缺席与 CI 口径均由
-/// `core::experiment::daily_aggregate_metrics` 直出,与 wasm 同构。
-/// 桥接层不改写统计值;前端不基于单次 days.csv 自算置信带。
+/// Daily cross-replicate aggregation (the P2 kernel export surface):
+/// multiple already-run results JSON for the same candidate go into the
+/// kernel; the day intersection, optional-field missingness, and CI
+/// conventions all come straight from
+/// `core::experiment::daily_aggregate_metrics`, isomorphic with wasm.
+/// The bridge layer never rewrites statistical values; the frontend never
+/// computes its own confidence band from a single days.csv.
 #[tauri::command]
 pub(crate) fn daily_aggregate(results_json: String) -> Result<serde_json::Value, String> {
     let results: Vec<sandtable_core::metrics::RunMetrics> = serde_json::from_str(&results_json)
@@ -142,8 +159,10 @@ pub(crate) fn daily_aggregate(results_json: String) -> Result<serde_json::Value,
     serde_json::to_value(aggregation).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 自定义 KPI 校验(桌面命令):表达式过内核公式白名单并拒绝常量表达式,
-/// 只编译不碰运行期数据;core 直连,与 wasm `kpi_validate` 同构。
+/// Custom KPI validation (desktop command): the expression goes through the
+/// kernel formula whitelist and constant expressions are rejected —
+/// compile only, no run-time data touched; direct core link, isomorphic
+/// with wasm `kpi_validate`.
 #[tauri::command]
 pub(crate) fn kpi_validate(expression: String) -> Result<serde_json::Value, String> {
     let shape = sandtable_core::kpi_custom::validate_expression(&expression)
@@ -151,8 +170,10 @@ pub(crate) fn kpi_validate(expression: String) -> Result<serde_json::Value, Stri
     serde_json::to_value(shape).map_err(|e| format!("序列化失败: {e}"))
 }
 
-/// 自定义 KPI 求值(桌面命令):表达式逐 replicate 求值 + 跨 replicate 聚合,
-/// core 直连,与 wasm `kpi_eval` 同构(n < 2 不给统计区间,缺席指标不填 0)。
+/// Custom KPI evaluation (desktop command): per-replicate expression
+/// evaluation + cross-replicate aggregation, direct core link, isomorphic
+/// with wasm `kpi_eval` (no statistical interval for n < 2; missing metrics
+/// are never filled with 0).
 #[tauri::command]
 pub(crate) fn kpi_eval(
     expression: String,
@@ -165,9 +186,10 @@ pub(crate) fn kpi_eval(
     serde_json::to_value(out).map_err(|e| format!("序列化失败: {e}"))
 }
 
-/// 指标字典(桌面命令):core 直连,与 wasm `metric_dictionary` 同构。
-/// 机器可判定口径事实源(量纲 / 小数位 / 可空 / 可用性门槛),
-/// 显示名在前端 locale 层。
+/// Metric dictionary (desktop command): direct core link, isomorphic with
+/// wasm `metric_dictionary`. The machine-decidable source of convention
+/// facts (dimension / decimals / nullability / availability gates);
+/// display names live in the frontend locale layer.
 #[tauri::command]
 pub(crate) fn metric_dictionary() -> Result<serde_json::Value, String> {
     serde_json::to_value(serde_json::json!({

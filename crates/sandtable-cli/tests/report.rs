@@ -1,5 +1,6 @@
-//! `sandtable report` 端到端(文档 9/10 章):已落盘产物 → 单文件 HTML,
-//! 无外部资源;无源报错退出码 2。
+//! `sandtable report` end to end (doc ch. 9/10): persisted artifacts → a
+//! single-file HTML with no external resources; no sources errors with exit
+//! code 2.
 
 use std::fs;
 use std::process::Command;
@@ -29,7 +30,7 @@ fn report_merges_sources_single_file() {
         "schema_version: \"1\"\nscenario: {population: 30, duration: \"7d\"}\n",
     )
     .unwrap();
-    // 1) 单次仿真 → report.json + days.csv
+    // 1) Single simulation → report.json + days.csv
     let sim_out = dir.join("sim");
     let st = bin(&[
         "simulate",
@@ -43,7 +44,7 @@ fn report_merges_sources_single_file() {
         String::from_utf8_lossy(&st.stderr)
     );
 
-    // 2) 扫描 → sweep.json
+    // 2) Sweep → sweep.json
     let exp = dir.join("experiment.yaml");
     fs::write(
         &exp,
@@ -75,7 +76,7 @@ fn report_merges_sources_single_file() {
         String::from_utf8_lossy(&st.stderr)
     );
 
-    // 3) 推荐 → rec.json
+    // 3) Recommend → rec.json
     let rec_json = dir.join("rec.json");
     let st = bin(&[
         "recommend",
@@ -90,7 +91,7 @@ fn report_merges_sources_single_file() {
         String::from_utf8_lossy(&st.stderr)
     );
 
-    // 4) 报告:三源合并
+    // 4) Report: merge the three sources
     let html_path = dir.join("report.html");
     let st = bin(&[
         "report",
@@ -108,7 +109,7 @@ fn report_merges_sources_single_file() {
 
     let html = fs::read_to_string(&html_path).unwrap();
     assert!(html.starts_with("<!DOCTYPE html>"), "单文件 HTML 头");
-    // 各板块(发现什么渲染什么)
+    // Each section (render whatever is found)
     assert!(html.contains("总览"), "总览板块(原计划 Phase 7:Dashboard)");
     assert!(html.contains("KPI 汇总"), "report.json 板块");
     assert!(
@@ -137,13 +138,14 @@ fn report_merges_sources_single_file() {
     assert!(html.contains("Confidence"), "推荐块");
     assert!(html.contains("<svg"), "内联 SVG 图");
     assert!(html.contains("PASS"), "约束判定列");
-    // 模型边界注记(2026-10-11 拍板):CI 与判定只在模型内有效
+    // Model-boundary note (ruled 2026-10-11): CI and verdicts are valid only
+    // inside the model
     assert!(html.contains("模型边界"), "页首模型边界注记");
     assert!(
         html.contains("相对比较与平衡探索"),
         "注记措辞按文档 01 立场"
     );
-    // 自包含:无外部资源、占位符已替换
+    // Self-contained: no external resources, placeholders replaced
     assert!(
         !html.contains("http://") && !html.contains("https://"),
         "无外链"

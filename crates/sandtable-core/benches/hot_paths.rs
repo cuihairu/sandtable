@@ -1,7 +1,10 @@
-//! 热点细基准(docs 19「性能守卫」):criterion 覆盖文档点名的热点——
-//! 公式求值 / 带键随机数派生 / 战斗结算 / 事件循环全流程(含在线聚合)。
-//! 运行(仓库根):`cargo bench -p sandtable-core`;解读与回归口径见 docs 19。
-//! **不进常规 CI 门禁**(耗时且共享 runner 噪声大),本地手动触发。
+//! Fine-grained hot-path benches (docs 19 "performance guard"): criterion
+//! covers the hot paths the docs call out — formula evaluation / keyed RNG
+//! derivation / combat resolution / the full event loop (including online
+//! aggregation). Run (repo root): `cargo bench -p sandtable-core`; see docs
+//! 19 for interpretation and the regression convention. **Not part of the
+//! regular CI gate** (slow, and shared-runner noise is large); triggered
+//! manually, locally.
 
 use std::hint::black_box;
 
@@ -12,8 +15,10 @@ use sandtable_core::rng::{derive_u64, DayRng, Purpose};
 use sandtable_core::sim;
 use sandtable_core::systems::combat::{monster_of, settle_battle};
 
-/// 全流程基准的规模:与案例 KPI 锚同一口径(200 玩家 × 30 天 × 1 replicate),
-/// 单次 release 量级几十毫秒——大足以摊平调度噪声,小足以整轮跑完。
+/// Full-run benchmark scale: same convention as the case KPI anchor (200
+/// players × 30 days × 1 replicate), tens of milliseconds per release run —
+/// large enough to average out scheduling noise, small enough to finish a
+/// whole round.
 fn small_cfg() -> SimConfig {
     SimConfig {
         players: 200,
@@ -25,7 +30,7 @@ fn small_cfg() -> SimConfig {
 pub fn bench_formula_eval(c: &mut Criterion) {
     let src = SimConfig::default().formulas.xp_needed;
     let formula = compile(&src, XP_NEEDED_VARS).expect("默认公式编译失败");
-    // env 顺序 = XP_NEEDED_VARS:[level, xp_base, xp_pow]
+    // env order = XP_NEEDED_VARS:[level, xp_base, xp_pow]
     let env = [12.0, 15.0, 2.0];
     c.bench_function("formula_eval_xp_needed", |b| {
         b.iter(|| black_box(formula.eval(black_box(&env))))

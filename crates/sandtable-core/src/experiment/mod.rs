@@ -1,12 +1,15 @@
-//! 实验统计(文档 11/13/15 章)。
+//! Experiment statistics (doc ch. 11/13/15).
 //!
-//! 统计单位是 replicate:R 个 replicate 各产出一个指标值 m_r,对 {m_r}
-//! 做 mean / sd / CI₉₅ = mean ± t(0.975, R−1) · sd / √R。t 临界值用硬编码
-//! 表(df 1..=30),df > 30 退化为正态近似 1.96——足够的 replicates 下
-//! 误差远小于样本噪声。
+//! The unit of statistics is the replicate: R replicates each produce a
+//! metric value m_r, and mean / sd / CI₉₅ = mean ± t(0.975, R−1) · sd / √R
+//! are computed over {m_r}. The t critical values come from a hardcoded
+//! table (df 1..=30); df > 30 falls back to the normal approximation 1.96 —
+//! with enough replicates the error is far below the sample noise.
 //!
-//! A/B 比较:两臂同 replicate 用同一种子(CRN 配对),主报告配对差值的
-//! 置信区间与配对效应量 d_z = Δ / s_d(分子分母同源于配对差序列)。
+//! A/B comparison: both arms use the same seed per replicate (CRN pairing),
+//! and the main report gives the confidence interval of the paired
+//! differences and the paired effect size d_z = Δ / s_d (numerator and
+//! denominator both sourced from the paired-difference series).
 
 mod arms;
 mod daily;

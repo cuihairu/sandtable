@@ -1,15 +1,20 @@
-//! 平衡推荐(文档 15 章):从 Sweep + 约束判定 + 敏感性输出"推荐区间",
-//! 不做自动寻优。
+//! Balance recommendation (doc ch. 15): produces "recommended intervals"
+//! from Sweep + constraint verdicts + sensitivity. No automatic optimization.
 //!
-//! MVP 只做单参数轴(文档 15 章红线):对扫轴取每条 hard 约束的可行段
-//! (格点逐点判定 + 段端线性插值),全部 hard 约束可行段取交集;区间端点
-//! 标注是否插值所得——"96~101"这样的连续区间不可能直接从格点读出。
-//! 多参数联合可行域需要代理模型或优化器,属后续阶段。
+//! The MVP covers single parameter axes only (doc ch. 15 red line): for the
+//! swept axis it takes the feasible segment of each hard constraint
+//! (per-grid-point verdicts + linear interpolation at segment ends), then
+//! intersects all hard-constraint feasible segments. Interval endpoints are
+//! flagged as interpolated or not — a continuous interval like "96~101"
+//! cannot be read straight off grid points. A joint multi-parameter feasible
+//! region needs a surrogate model or optimizer and belongs to a later phase.
 //!
-//! Confidence 是判据不是形容词(文档 15 章):
-//! - High:可行区间存在,轴上无 BORDERLINE,且各 hard 指标弹性显著;
-//! - Medium:可行,但存在 BORDERLINE 约束或端点弹性不显著;
-//! - Low:无可行点或交集为空。
+//! Confidence is a criterion, not an adjective (doc ch. 15):
+//! - High: a feasible interval exists, no BORDERLINE on the axis, and every
+//!   hard metric's elasticity is significant;
+//! - Medium: feasible, but some constraint is BORDERLINE or endpoint
+//!   elasticity is not significant;
+//! - Low: no feasible point or empty intersection.
 
 use serde::Serialize;
 
@@ -18,7 +23,7 @@ use crate::registry::read_numeric;
 use crate::sensitivity::{baseline_slice, oat_elasticity, stat_at, DEFAULT_DELTA};
 use crate::sweep::{judge, CandidateResult, ConstraintVerdict, SweepSpec, Target, TargetKind};
 
-/// 置信度判据(文档 15 章)。
+/// Confidence criterion (doc ch. 15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
@@ -37,37 +42,42 @@ impl Confidence {
     }
 }
 
-/// 单轴推荐结果。区间端点可追溯:[`Recommendation::interpolated`] 标注
-/// 端点是否插值所得,理由里给出端点对应的格点对。
+/// Single-axis recommendation result. Interval endpoints are traceable:
+/// [`Recommendation::interpolated`] flags whether each endpoint was
+/// interpolated, and the reasons list the grid-point pairs behind them.
 #[derive(Debug, Clone, Serialize)]
 pub struct Recommendation {
-    /// 被推荐的参数轴(注册表路径)
+    /// Recommended parameter axis (registry path)
     pub param: String,
-    /// 基线值(当前配置读数)
+    /// Baseline value (current config reading)
     pub baseline: f64,
-    /// 可行区间(端点可插值所得);None = hard 约束无可行点或交集为空
+    /// Feasible interval (endpoints may be interpolated); None = some hard
+    /// constraint has no feasible point or the intersection is empty
     pub interval: Option<(f64, f64)>,
-    /// [下端点, 上端点] 是否插值所得(格点恰在边界上 / 轴边缘时为 false)
+    /// Whether [lower endpoint, upper endpoint] was interpolated (false when
+    /// a grid point lands exactly on the boundary / at the axis edge)
     pub interpolated: [bool; 2],
     pub confidence: Confidence,
-    /// 生成理由(人读;端点与格点对应关系在列)
+    /// Human-readable reasons (endpoint ↔ grid-point correspondence included)
     pub reasons: Vec<String>,
 }
 
-/// 一条约束的可行段:轴上的连续 pass 分量,取离基线最近的那个。
+/// One constraint's feasible segment: a continuous run of pass points on the
+/// axis, taking the run closest to the baseline.
 #[derive(Debug, Clone)]
 struct Segment {
-    /// 无可行点
+    /// No feasible point
     empty: bool,
     lo: f64,
     hi: f64,
     interpolated: [bool; 2],
-    /// 轴上 BORDERLINE 格点数(置信度判据输入)
+    /// Number of BORDERLINE grid points on the axis (input to the confidence
+    /// criterion)
     borderline: usize,
 }
 
-/// 对第 `axis` 个扫轴做插值推荐(文档 15 章)。soft 目标不参与可行域,
-/// 仅在理由中提示。
+/// Interpolated recommendation for sweep axis `axis` (doc ch. 15). Soft
+/// targets do not join the feasible region; they are only noted in reasons.
 pub fn recommend_axis(
     spec: &SweepSpec,
     base: &SimConfig,
@@ -106,7 +116,7 @@ pub fn recommend_axis(
         return none(reasons);
     }
 
-    // 每条 hard 约束的可行段
+    // Feasible segment of each hard constraint
     let mut segments = Vec::new();
     for t in &hard {
         let seg = feasible_segment(spec, base, results, axis, t, &axis_vals, baseline);
@@ -144,7 +154,7 @@ pub fn recommend_axis(
         segments.push(seg);
     }
 
-    // hard 约束可行段取交集
+    // Intersect the hard constraints' feasible segments
     let mut interval = Some((f64::NEG_INFINITY, f64::INFINITY));
     let mut interpolated = [false, false];
     for seg in &segments {
@@ -154,7 +164,7 @@ pub fn recommend_axis(
         }
         let (ilo, ihi) = interval.unwrap();
         let (nlo, nhi) = (ilo.max(seg.lo), ihi.min(seg.hi));
-        // 记录提供端点的段,插值标注随之
+        // Track which segment provided each endpoint; interpolation flags follow
         if seg.lo >= ilo {
             interpolated[0] = seg.interpolated[0];
         }
@@ -179,7 +189,7 @@ pub fn recommend_axis(
         }
     };
 
-    // 置信度判据(文档 15 章)
+    // Confidence criterion (doc ch. 15)
     let any_borderline = segments.iter().any(|s| s.borderline > 0);
     let elas = oat_elasticity(spec, base, results, DEFAULT_DELTA);
     let mut support_missing: Vec<&str> = Vec::new();
@@ -216,13 +226,16 @@ pub fn recommend_axis(
     }
 }
 
-/// 该约束目标指标对应的弹性应落在哪条扫轴上(当前就是被推荐的轴)。
+/// Which sweep axis the elasticity of this constraint's target metric should
+/// come from (currently always the axis being recommended).
 fn path_for<'a>(_t: &Target, spec: &'a SweepSpec, axis: usize) -> &'a String {
     &spec.parameters[axis].path
 }
 
-/// 单约束可行段:轴上的 pass 分量,取离基线最近的分量;段端在
-/// pass/非 pass 相邻格点之间线性插值(插值对象是越界侧的统计序列)。
+/// Feasible segment of a single constraint: the pass run on the axis closest
+/// to the baseline; segment ends are linearly interpolated between adjacent
+/// pass / non-pass grid points (the interpolated object is the statistic
+/// series on the out-of-bounds side).
 fn feasible_segment(
     spec: &SweepSpec,
     base: &SimConfig,
@@ -247,7 +260,7 @@ fn feasible_segment(
         interpolated: [false, false],
         borderline,
     };
-    // 锚点:离基线最近的 pass 格点
+    // Anchor: the pass grid point closest to the baseline
     let Some(anchor) = judged
         .iter()
         .enumerate()
@@ -262,7 +275,7 @@ fn feasible_segment(
     else {
         return empty;
     };
-    // 向两侧扩到 pass 分量端点
+    // Expand both ways to the ends of the pass run
     let mut l = anchor;
     while l > 0 && judged[l - 1] == Some(ConstraintVerdict::Pass) {
         l -= 1;
@@ -271,7 +284,8 @@ fn feasible_segment(
     while r + 1 < judged.len() && judged[r + 1] == Some(ConstraintVerdict::Pass) {
         r += 1;
     }
-    // 下端点:分量外左侧格点与分量内格点之间插值越界侧统计的边界穿越
+    // Lower endpoint: interpolate the boundary crossing of the out-of-bounds
+    // side statistic between the grid point left of the run and the one inside
     let lo = if l == 0 {
         (axis_vals[0], false)
     } else {
@@ -321,13 +335,14 @@ fn feasible_segment(
 
 #[derive(Clone, Copy)]
 enum Side {
-    /// ci95_lo 穿越 target.min
+    /// ci95_lo crossing target.min
     Lo,
-    /// ci95_hi 穿越 target.max
+    /// ci95_hi crossing target.max
     Hi,
 }
 
-/// 插值穿越所需的上下文(扫描/基态/结果/轴/目标)。
+/// Context for interpolation crossings (sweep / base config / results /
+/// axis / target).
 struct CrossingCtx<'a> {
     spec: &'a SweepSpec,
     base: &'a SimConfig,
@@ -336,12 +351,15 @@ struct CrossingCtx<'a> {
     t: &'a Target,
 }
 
-/// 在格点 p_out(不可行侧)与 p_in(可行侧)之间,线性插值统计序列
-/// (ci95_lo 或 ci95_hi)穿越边界值的参数位置。退线(两端统计相等)回退
-/// 到可行侧格点(标注不插值)。
+/// Between grid points p_out (infeasible side) and p_in (feasible side),
+/// linearly interpolate where the statistic series (ci95_lo or ci95_hi)
+/// crosses the boundary value. On a degenerate line (equal statistics at
+/// both ends) fall back to the feasible-side grid point (flagged as not
+/// interpolated).
 fn crossing(ctx: &CrossingCtx, p_out: f64, p_in: f64, probe: Option<(Side, f64)>) -> f64 {
     let Some((side, bound)) = probe else {
-        // 单侧无界:以格点为端(该侧不可行只可能来自另一侧;MVP 取格点)
+        // One-sided unbounded bound: end at the grid point (any infeasibility
+        // on this side can only come from the other side; MVP takes the grid point)
         return p_in;
     };
     let get = |p: f64| {
@@ -358,7 +376,7 @@ fn crossing(ctx: &CrossingCtx, p_out: f64, p_in: f64, probe: Option<(Side, f64)>
         return p_in;
     }
     let frac = (bound - v_out) / (v_in - v_out);
-    // clamp 到格点间(数值噪声防护)
+    // Clamp between the grid points (numerical noise guard)
     let frac = frac.clamp(0.0, 1.0);
     p_out + frac * (p_in - p_out)
 }
@@ -380,8 +398,8 @@ mod tests {
     use crate::sweep::{CandidateStatus, ParamRange, SweepMode};
     use std::collections::BTreeMap;
 
-    /// 轴 90..110 step 5;win_rate 均值 = 0.45 + 0.005·(p − 90),
-    /// CI 半宽 1e-4。基线 100。
+    /// Axis 90..110 step 5; win_rate mean = 0.45 + 0.005·(p − 90),
+    /// CI half-width 1e-4. Baseline 100.
     fn setup() -> (SweepSpec, SimConfig, Vec<CandidateResult>) {
         let spec = SweepSpec {
             mode: SweepMode::Grid,
@@ -431,8 +449,9 @@ mod tests {
         }
     }
 
-    /// 线性可行段插值:目标 [0.46, 0.54] → 区间 (92.02, 107.98),端点插值,
-    /// 弹性显著且无 BORDERLINE → High。
+    /// Linear feasible segment interpolation: target [0.46, 0.54] → interval
+    /// (92.02, 107.98), both endpoints interpolated, elasticity significant
+    /// and no BORDERLINE → High.
     #[test]
     fn recommend_linear_endpoints_high_confidence() {
         let (mut spec, base, results) = setup();
@@ -444,14 +463,14 @@ mod tests {
         assert!((hi - 107.98).abs() < 1e-6, "hi = {hi}");
         assert_eq!(rec.interpolated, [true, true]);
         assert!((rec.baseline - 100.0).abs() < 1e-12);
-        // 端点可追溯:理由里有插值标注
+        // Endpoints are traceable: the reasons carry the interpolation flags
         assert!(rec
             .reasons
             .iter()
             .any(|r| r.contains("插值所得") && r.contains("可行段")));
     }
 
-    /// 无可行点 → 区间 None + Low。
+    /// No feasible point → interval None + Low.
     #[test]
     fn recommend_no_feasible_low_confidence() {
         let (mut spec, base, results) = setup();
@@ -462,11 +481,12 @@ mod tests {
         assert!(rec.reasons.iter().any(|r| r.contains("无可行点")));
     }
 
-    /// 有 BORDERLINE 格点 → Medium(区间仍可行)。
+    /// BORDERLINE grid points present → Medium (interval still feasible).
     #[test]
     fn recommend_borderline_medium_confidence() {
         let (mut spec, base, results) = setup();
-        // min = 0.47505:格点 95 的 CI [0.4749, 0.4751] 与下界相交 → BORDERLINE
+        // min = 0.47505: grid point 95's CI [0.4749, 0.4751] intersects the
+        // lower bound → BORDERLINE
         spec.targets = vec![target(0.47505, 0.6)];
         let rec = recommend_axis(&spec, &base, &results, 0);
         let (lo, hi) = rec.interval.expect("100/105/110 应可行");
@@ -477,7 +497,8 @@ mod tests {
         assert!(rec.reasons.iter().any(|r| r.contains("BORDERLINE")));
     }
 
-    /// soft 目标不参与可行域(即使它无处可行)。
+    /// Soft targets do not join the feasible region (even when infeasible
+    /// everywhere).
     #[test]
     fn recommend_soft_constraints_excluded() {
         let (mut spec, base, results) = setup();
@@ -489,11 +510,12 @@ mod tests {
         assert!(rec.reasons.iter().any(|r| r.contains("soft")));
     }
 
-    /// 两条 hard 约束可行段不相交 → 交集为空 → Low。
+    /// Two hard constraints with disjoint feasible segments → empty
+    /// intersection → Low.
     #[test]
     fn recommend_empty_intersection_low_confidence() {
         let (mut spec, base, results) = setup();
-        // t1 可行段 ≈ [90, 95.98],t2 可行段 ≈ [104.02, 110]
+        // t1 feasible segment ≈ [90, 95.98], t2 feasible segment ≈ [104.02, 110]
         spec.targets = vec![target(0.0, 0.48), target(0.52, 1.0)];
         let rec = recommend_axis(&spec, &base, &results, 0);
         assert!(rec.interval.is_none());
@@ -501,7 +523,8 @@ mod tests {
         assert!(rec.reasons.iter().any(|r| r.contains("交集为空")));
     }
 
-    /// 单侧约束(max 侧)插值:目标 [无下界, 0.48] → 上端插值、下端轴边。
+    /// One-sided constraint (max side) interpolation: target [no lower bound,
+    /// 0.48] → upper end interpolated, lower end at the axis edge.
     #[test]
     fn recommend_one_sided_constraints_mixed() {
         let (mut spec, base, results) = setup();
@@ -514,7 +537,7 @@ mod tests {
         let rec = recommend_axis(&spec, &base, &results, 0);
         let (lo, hi) = rec.interval.expect("应有可行区间");
         assert!((lo - 90.0).abs() < 1e-12, "lo = {lo}(轴边缘)");
-        // ci95_hi 穿越 0.48:0.4751(95)→ 0.5001(100),p* = 95.98
+        // ci95_hi crosses 0.48: 0.4751 (at 95) → 0.5001 (at 100), p* = 95.98
         assert!((hi - 95.98).abs() < 1e-6, "hi = {hi}");
         assert_eq!(rec.interpolated, [false, true]);
     }

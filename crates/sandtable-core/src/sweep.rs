@@ -1,16 +1,21 @@
-//! 参数扫描(文档 12 章):Grid / Random 候选生成、replicates 编排、
-//! 基于置信区间的约束判定(文档 13 章)。
+//! Parameter sweep (doc ch. 12): Grid / Random candidate generation,
+//! replicate orchestration, and CI-based constraint verdicts (doc ch. 13).
 //!
-//! 分工:本模块在 core 内**串行**地"规划候选 → 逐候选跑 R 个 replicate →
-//! 汇总指标 → 判定约束";候选之间的并行(rayon)在壳层(CLI)做——
-//! [`run_candidate`] 是纯函数(&SimConfig 输入),线程安全。
+//! Division of labor: inside core this module runs serially through
+//! "plan candidates → run R replicates per candidate → summarize metrics
+//! → judge constraints"; parallelism across candidates (rayon) lives in the
+//! shell (CLI). [`run_candidate`] is a pure function (&SimConfig input)
+//! and thread-safe.
 //!
-//! 确定性:候选生成在并行执行**之前**串行完成(Random 模式用 SplitMix64
-//! 从 base_seed 派生采样流),候选顺序与线程数无关;replicate 种子仍按
-//! base_seed + r([`crate::config::replicate_seed`]),与 A/B 的 CRN 同键。
+//! Determinism: candidate generation completes serially **before**
+//! parallel execution (Random mode derives the sampling stream from
+//! base_seed via SplitMix64), so candidate order is independent of thread
+//! count; replicate seeds remain base_seed + r
+//! ([`crate::config::replicate_seed`]), the same keys as the A/B CRN.
 //!
-//! 约束判定(文档 13 章):点估计会在噪声上翻车,判定看 CI₉₅ 与约束
-//! 区间的位置——完全在内 PASS,与边界相交 BORDERLINE,完全在外 FAIL。
+//! Constraint verdicts (doc ch. 13): point estimates fail on noise; the
+//! verdict looks at where CI₉₅ sits relative to the constraint interval —
+//! fully inside PASS, crossing the boundary BORDERLINE, fully outside FAIL.
 
 use std::collections::BTreeMap;
 
@@ -20,18 +25,23 @@ use crate::config::{self, SimConfig};
 use crate::experiment::{summarize, MetricKey, SampleStats};
 use crate::Error;
 
-/// 单个候选的规模上限(文档 12 章:网格设计先算成本账,这里硬性兜底)。
+/// Per-candidate size cap (doc ch. 12: grid designs pass the cost check
+/// first; this is the hard fallback).
 pub const MAX_CANDIDATES: usize = 10_000;
 
-/// 统一仿真成本账(文档 12 章,ST-AUD-17 / I-017):一次扫描 / 寻优 / 单跑
-/// 的总仿真工作量 = 候选数 × replicates × players × days。饱和乘法防溢出,
-/// 绝不 panic。这是五壳层共用**同一**预算函数——各壳层以自己的预算常量
-/// (wasm 200、mcp 1000、cli 桌面级)调用本函数判定放行,不各自拼乘法。
+/// Unified simulation cost accounting (doc ch. 12, ST-AUD-17 / I-017):
+/// total simulation work of one sweep / optimization / single run
+/// = candidates × replicates × players × days. Saturating multiplication
+/// prevents overflow and never panics. All five shells share this one
+/// budget function — each shell calls it with its own budget constant
+/// (wasm 200, mcp 1000, cli desktop-class) to decide admission instead of
+/// assembling the multiplication on its own.
 ///
-/// 语义:1 个「工作量单位」= 1 个 replicate 跑 1 天 × 1 玩家。同时把
-/// 总时间(候选 × R × scale)与单候选驻留内存(R × days × DayStats,因
-/// 候选 ≥1、players ≥1 时有 R × days ≤ 总工作量)纳入同一条上界,
-/// 这正是审计要求的「候选数 × R × players × days」单账。
+/// Semantics: 1 "work unit" = 1 replicate × 1 day × 1 player. Total time
+/// (candidates × R × scale) and per-candidate resident memory
+/// (R × days × DayStats; since candidates ≥ 1 and players ≥ 1,
+/// R × days ≤ total work) share the same ceiling — exactly the single
+/// "candidates × R × players × days" ledger the audit requires.
 pub fn sim_work(candidates: usize, replicates: u32, players: u32, days: u32) -> u64 {
     (candidates as u64)
         .saturating_mul(replicates as u64)
@@ -39,38 +49,43 @@ pub fn sim_work(candidates: usize, replicates: u32, players: u32, days: u32) -> 
         .saturating_mul(days as u64)
 }
 
-/// 扫描模式。
+/// Sweep mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SweepMode {
-    /// 网格:范围内的等步长点取笛卡尔积
+    /// Grid: Cartesian product of equal-step points over each range
     #[default]
     Grid,
-    /// 随机:每维在 [min, max] 均匀采样(高维空间)
+    /// Random: uniform sampling per dimension over [min, max]
+    /// (high-dimensional space)
     Random,
-    /// Latin Hypercube:每维 [min, max] 分 samples 层、层内均匀采 1 点,
-    /// 各维独立洗牌配对(同预算下覆盖均匀性优于 Random;采样流同 base_seed
-    /// 绑定,文档 12 章)
+    /// Latin Hypercube: split [min, max] per dimension into samples strata,
+    /// sample one point uniformly within each stratum, then shuffle each
+    /// dimension independently to pair them (better coverage uniformity
+    /// than Random at the same budget; sampling stream bound to base_seed,
+    /// doc ch. 12)
     LatinHypercube,
 }
 
-/// 一个扫描参数的范围(注册表路径寻址)。
+/// Range of one swept parameter (addressed by registry path).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParamRange {
     pub path: String,
     pub min: f64,
     pub max: f64,
-    /// 网格步长;寻优(optimize)不使用,可省略(缺省 0.0,grid 模式校验会拦截)
+    /// Grid step; unused by optimize, may be omitted (defaults to 0.0;
+    /// grid-mode validation rejects a missing step)
     #[serde(default)]
     pub step: f64,
 }
 
 impl ParamRange {
-    /// 范围合法性(网格 / 随机共用):有限、step > 0、min ≤ max、
-    /// 跨度有限(ST-AUD-17 / I-017:min=-1e308 与 max=1e308 各自有限且 min≤max,
-    /// 但 (max−min) 溢出为 inf,Random/LHS 采样 `min + r·(max−min)` 产出
-    /// inf/NaN 候选;网格点计数 `(max−min)/step` 也溢出)。跨度有限即
-    /// 拒绝 ±1e308 这类病态范围。
+    /// Range validity (shared by grid / random): finite values, step > 0,
+    /// min ≤ max, finite span (ST-AUD-17 / I-017: min=-1e308 and max=1e308
+    /// are each finite with min ≤ max, but (max−min) overflows to inf;
+    /// Random/LHS sampling `min + r·(max−min)` yields inf/NaN candidates,
+    /// and the grid point count `(max−min)/step` overflows too). A finite
+    /// span rejects pathological ranges like ±1e308.
     fn check(&self) -> Result<(), Error> {
         if !(self.min.is_finite() && self.max.is_finite() && self.step.is_finite()) {
             return Err(Error::Config(format!("{}: 范围必须是有限数", self.path)));
@@ -93,14 +108,16 @@ impl ParamRange {
         Ok(())
     }
 
-    /// 网格点数(纯计数,不物化;饱和加法防溢出)。口径同 [`grid_points`]。
+    /// Grid point count (pure counting, no materialization; saturating add
+    /// prevents overflow). Same formula as [`grid_points`].
     pub fn grid_point_count(&self) -> Result<usize, Error> {
         self.check()?;
         let steps = ((self.max - self.min) / self.step + 1e-9).floor();
         Ok((steps as usize).saturating_add(1))
     }
 
-    /// 网格点(文档 12 章:min + k·step,不补尾点;k = floor((max−min)/step)+1)。
+    /// Grid points (doc ch. 12: min + k·step, no tail padding;
+    /// k = floor((max−min)/step)+1).
     pub fn grid_points(&self) -> Result<Vec<f64>, Error> {
         self.check()?;
         let steps = ((self.max - self.min) / self.step + 1e-9).floor() as usize;
@@ -110,8 +127,9 @@ impl ParamRange {
     }
 }
 
-/// 约束类型(文档 13 章 targets.type)。判定规则相同;软约束供推荐层(P4)
-/// 区分权重,报告单独标注。
+/// Constraint type (doc ch. 13 targets.type). Verdict rules are identical;
+/// soft constraints let the recommendation layer (P4) weight differently
+/// and get labeled separately in reports.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKind {
@@ -120,7 +138,8 @@ pub enum TargetKind {
     Soft,
 }
 
-/// 一条约束:某指标的 CI₉₅ 应落在 [min, max] 内(None = 该侧不设界)。
+/// One constraint: a metric's CI₉₅ must fall within [min, max]
+/// (None = unbounded on that side).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Target {
     pub metric: MetricKey,
@@ -130,7 +149,8 @@ pub struct Target {
 }
 
 impl Target {
-    /// 由中心值 ± 容差比例构造(文档 13 章 target / tolerance 形式)。
+    /// Build from center ± tolerance ratio (doc ch. 13 target / tolerance
+    /// form).
     pub fn centered(metric: MetricKey, center: f64, tolerance: f64, kind: TargetKind) -> Self {
         debug_assert!((0.0..1.0).contains(&tolerance), "tolerance 应在 (0, 1)");
         Self {
@@ -149,18 +169,21 @@ impl Target {
     }
 }
 
-/// 约束判定三态(文档 13 章):看 CI 与约束区间的相对位置。
+/// Three-state constraint verdict (doc ch. 13): based on where the CI sits
+/// relative to the constraint interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConstraintVerdict {
-    /// CI 完全落在约束区间内
+    /// CI entirely inside the constraint interval
     Pass,
-    /// CI 与约束边界相交(推荐场景按 FAIL 处理,或加 replicates 收窄 CI)
+    /// CI crosses a constraint boundary (treated as FAIL for
+    /// recommendations, or add replicates to narrow the CI)
     Borderline,
-    /// CI 完全落在约束区间外
+    /// CI entirely outside the constraint interval
     Fail,
-    /// 指标在运行期缺席(如 gacha_pulls_to_hit 未产出)。I-006:显式
-    /// 记 missing,不得静默丢弃约束让候选误报 Ok。
+    /// Metric absent at runtime (e.g. gacha_pulls_to_hit never produced).
+    /// I-006: record missing explicitly; constraints must not be silently
+    /// dropped, letting a candidate falsely report Ok.
     Missing,
 }
 
@@ -175,13 +198,16 @@ impl ConstraintVerdict {
     }
 }
 
-/// 判定一条约束(文档 13 章判定表)。
+/// Judge one constraint (doc ch. 13 verdict table).
 pub fn judge(target: &Target, s: &SampleStats) -> ConstraintVerdict {
     let (lo, hi) = target.bounds();
     debug_assert!(lo <= hi, "约束下界大于上界");
-    // ST-AUD-01:I-001 残余——退化样本(n<2 或 CI 零宽)不含抽样噪声信息,
-    // 不得据 CI 判 PASS/FAIL(那是把单点当置信区间)。归入 BORDERLINE
-    // (「无法结论,加 replicates」语义,与前端既有三态处理一致)。
+    // ST-AUD-01: I-001 remainder — a degenerate sample (n<2 or zero-width
+    // CI) carries no sampling-noise information and must not be judged
+    // PASS/FAIL from the CI (that treats a single point as a confidence
+    // interval). Class it as BORDERLINE ("inconclusive, add replicates"
+    // semantics, consistent with the frontend's existing three-state
+    // handling).
     if s.ci_degraded() {
         return ConstraintVerdict::Borderline;
     }
@@ -194,23 +220,27 @@ pub fn judge(target: &Target, s: &SampleStats) -> ConstraintVerdict {
     }
 }
 
-/// 扫描实验定义(Experiment 的 sweep 节;YAML 面在 CLI 加载)。
-/// Deserialize 供 CLI 从 sweep.json 回读(推荐层复用扫描产物)。
+/// Sweep experiment definition (the experiment's sweep section; the YAML
+/// surface is loaded in the CLI). Deserialize lets the CLI read back
+/// sweep.json (the recommendation layer reuses sweep artifacts).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SweepSpec {
     pub mode: SweepMode,
-    /// 网格各维步长范围(Random 模式只用 min/max)
+    /// Per-dimension step ranges for the grid (Random mode only uses
+    /// min/max)
     pub parameters: Vec<ParamRange>,
-    /// Monte Carlo 复跑数(每候选 R 次,估计抽样噪声)
+    /// Monte Carlo replicate count (R runs per candidate to estimate
+    /// sampling noise)
     pub replicates: u32,
-    /// Random 模式的采样数
+    /// Sample count for Random mode
     pub samples: u32,
-    /// 约束 targets
+    /// Constraint targets
     pub targets: Vec<Target>,
 }
 
 impl SweepSpec {
-    /// 校验扫描定义本身(路径合法性、范围、replicates)。
+    /// Validate the sweep definition itself (path validity, ranges,
+    /// replicates).
     pub fn validate(&self) -> Result<(), Error> {
         if self.replicates < 2 {
             return Err(Error::Config(
@@ -239,8 +269,9 @@ impl SweepSpec {
                 )));
             }
             if self.mode == SweepMode::Grid {
-                // 计数即校验(审核整改 P1:物化前先算账,超大范围在这里被拦,
-                // 不再先分配巨型向量)
+                // Counting is the validation (audit remediation P1: the cost
+                // is computed before materializing, so oversized ranges are
+                // rejected here instead of allocating a huge vector first)
                 p.grid_point_count()?;
             } else if !(p.min.is_finite() && p.max.is_finite()) || p.min > p.max {
                 return Err(Error::Config(format!(
@@ -262,10 +293,13 @@ impl SweepSpec {
         Ok(())
     }
 
-    /// 候选计数(纯计算,不物化;ST-AUD-19 / I-019:壳层在 `plan()` **之前**
-    /// 先算预算账,避免「先展开 10k 候选再检查」的次序)。口径与 [`Self::plan`]
-    /// 的候选数一致(同校验同模式):Grid = 各维 `grid_point_count` 饱和乘积,
-    /// Random / LHS = samples。超过 [`MAX_CANDIDATES`] 即 Err(与 plan 同界)。
+    /// Candidate count (pure computation, no materialization; ST-AUD-19 /
+    /// I-019: shells check the budget **before** `plan()`, avoiding the
+    /// "expand 10k candidates first, check later" ordering). Matches the
+    /// candidate count of [`Self::plan`] (same validation, same mode):
+    /// Grid = saturating product of per-dimension `grid_point_count`,
+    /// Random / LHS = samples. Err once over [`MAX_CANDIDATES`] (same bound
+    /// as plan).
     pub fn candidate_count(&self) -> Result<usize, Error> {
         self.validate()?;
         match self.mode {
@@ -295,15 +329,19 @@ impl SweepSpec {
         }
     }
 
-    /// 生成候选列表(串行、确定性;Random 用 base_seed 派生采样流)。
-    /// 候选 = (路径, 值) 的有序表;空候选不会出现(参数非空)。
+    /// Generate the candidate list (serial, deterministic; Random derives
+    /// the sampling stream from base_seed). A candidate is an ordered
+    /// (path, value) map; empty candidates cannot occur (parameters is
+    /// non-empty).
     pub fn plan(&self, base_seed: u64) -> Result<Vec<BTreeMap<String, f64>>, Error> {
         self.validate()?;
         let candidates: Vec<BTreeMap<String, f64>> = match self.mode {
             SweepMode::Grid => {
-                // 预算先算账再物化(审核整改 P1:原实现先为每维完整生成
-                // grid_points 才查 MAX_CANDIDATES,超大范围在触发上限检查前
-                // 就分配出巨型向量)。饱和乘积 + 逐维提前拒绝。
+                // Check the budget before materializing (audit remediation
+                // P1: the original code generated full grid_points per
+                // dimension before checking MAX_CANDIDATES, so an oversized
+                // range allocated a huge vector before the cap check fired).
+                // Saturating product + per-dimension early rejection.
                 let mut total: usize = 1;
                 for p in &self.parameters {
                     let n = p.grid_point_count()?;
@@ -343,7 +381,8 @@ impl SweepSpec {
                         "Random 采样数 {n} 超上限 {MAX_CANDIDATES}"
                     )));
                 }
-                // 采样流与 base_seed 绑定:同配置同采样,线程数无关
+                // Sampling stream bound to base_seed: same config, same
+                // samples, independent of thread count
                 let mut rng = SweepRng::new(base_seed);
                 (0..n)
                     .map(|_| {
@@ -369,9 +408,13 @@ impl SweepSpec {
                         "Latin Hypercube 采样数 {n} 超上限 {MAX_CANDIDATES}"
                     )));
                 }
-                // 每维:分 n 层、层内均匀采 1 点,再 Fisher–Yates 洗牌打乱
-                // 层序(避免各维同序采样的对角相关);洗牌不改变层内取值,
-                // 排序后仍每层恰一点。采样流与 base_seed 绑定(文档 12 章)。
+                // Per dimension: split into n strata, sample one point
+                // uniformly within each, then Fisher–Yates shuffle the
+                // stratum order (avoiding the diagonal correlation of
+                // same-order sampling across dimensions); shuffling does not
+                // change within-stratum values, so sorted values still land
+                // one per stratum. The sampling stream is bound to base_seed
+                // (doc ch. 12).
                 let mut rng = SweepRng::new(base_seed);
                 let mut axes: Vec<Vec<f64>> = Vec::with_capacity(self.parameters.len());
                 for p in &self.parameters {
@@ -400,16 +443,19 @@ impl SweepSpec {
     }
 }
 
-/// 单个候选的结果(文档 12 章:失败候选标注,不静默丢弃)。
+/// Result of a single candidate (doc ch. 12: failed candidates are
+/// labeled, never silently dropped).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CandidateResult {
-    /// 候选参数(有序,输出稳定)
+    /// Candidate parameters (ordered, stable output)
     pub values: BTreeMap<String, f64>,
-    /// 配置错误(注册表 / validate 拦截)的候选照常上报
+    /// Candidates with config errors (registry / validate rejection) are
+    /// reported as usual
     pub status: CandidateStatus,
-    /// 全部指标的 replicate 汇总(候选 × 指标汇总表的数据源)
+    /// Replicate summaries for all metrics (data source of the candidate ×
+    /// metric summary table)
     pub metric_stats: Vec<(MetricKey, SampleStats)>,
-    /// 约束判定
+    /// Constraint verdicts
     pub target_outcomes: Vec<TargetOutcome>,
 }
 
@@ -422,8 +468,8 @@ pub enum CandidateStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TargetOutcome {
-    /// 指标名(snake_case,与 [`crate::experiment::MetricKey::name`] 一致;
-    /// String 而非 &'static str,让 sweep.json 可回读)
+    /// Metric name (snake_case, matching [`crate::experiment::MetricKey::name`];
+    /// String instead of &'static str so sweep.json can be read back)
     pub metric: String,
     pub kind: TargetKind,
     pub min: Option<f64>,
@@ -432,7 +478,8 @@ pub struct TargetOutcome {
     pub verdict: ConstraintVerdict,
 }
 
-/// 生成运行期指标缺席的 TargetOutcome(stats 为空样本占位,判定=Missing)。
+/// Build the TargetOutcome for a runtime-absent metric (stats is an
+/// empty-sample placeholder, verdict = Missing).
 fn missing_outcome(t: &Target) -> TargetOutcome {
     TargetOutcome {
         metric: t.metric.name().to_string(),
@@ -450,8 +497,9 @@ fn missing_outcome(t: &Target) -> TargetOutcome {
     }
 }
 
-/// 运行一个候选:应用参数 → validate → R 个 replicate → 汇总 → 判定。
-/// 纯函数:不改输入;线程安全(候选间可并行,文档 11 章)。
+/// Run one candidate: apply parameters → validate → R replicates →
+/// summarize → judge. Pure function: does not mutate input; thread-safe
+/// (candidates may run in parallel, doc ch. 11).
 pub fn run_candidate(
     base: &SimConfig,
     spec: &SweepSpec,
@@ -478,8 +526,9 @@ pub fn run_candidate(
     }
 
     let mut metric_stats = Vec::with_capacity(MetricKey::ALL.len());
-    // 每个 replicate 跑一次仿真,全部指标从同一份 RunMetrics 提取——
-    // 原实现逐指标重跑同一仿真,6 倍成本零语义差
+    // Run the simulation once per replicate and extract every metric from
+    // the same RunMetrics — the original re-ran the same simulation per
+    // metric, 6x the cost for zero semantic difference
     let runs: Vec<_> = (0..spec.replicates)
         .map(|r| crate::sim::run(&cfg, r))
         .collect();
@@ -517,8 +566,9 @@ pub fn run_candidate(
     }
 }
 
-/// SplitMix64 采样流(Random 扫描 / 进化寻优用):与 rng 模块的按键派生
-/// 分立——这里没有"玩家/天/用途"语义,就是一条确定性均匀流。
+/// SplitMix64 sampling stream (Random sweeps / evolutionary optimization):
+/// separate from the rng module's per-key derivation — no "player / day /
+/// purpose" semantics here, just one deterministic uniform stream.
 pub(crate) struct SweepRng {
     state: u64,
 }
@@ -538,7 +588,7 @@ impl SweepRng {
         z ^ (z >> 31)
     }
 
-    /// [0, 1) 均匀。
+    /// Uniform over [0, 1).
     pub(crate) fn next_f64(&mut self) -> f64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
@@ -581,7 +631,7 @@ mod tests {
             step: 10.0,
         };
         assert_eq!(p.grid_points().unwrap(), vec![90.0, 100.0, 110.0]);
-        // 20/7 = 2.85 → 3 个点,110 不补
+        // 20/7 = 2.85 → 3 points, 110 not padded
         let p = ParamRange {
             path: "model.warrior.attack".into(),
             min: 90.0,
@@ -589,7 +639,7 @@ mod tests {
             step: 7.0,
         };
         assert_eq!(p.grid_points().unwrap(), vec![90.0, 97.0, 104.0]);
-        // 非法范围
+        // Invalid range
         let p = ParamRange {
             path: "x".into(),
             min: 5.0,
@@ -606,9 +656,11 @@ mod tests {
         assert!(p.grid_points().is_err());
     }
 
-    /// ST-AUD-17 / I-017:min/max 各自有限但 (max−min) 溢出为 inf 的病态范围
-    /// 必须拒绝——否则 Random/LHS 采样 `min + r·(max−min)` 与网格计数
-    /// `(max−min)/step` 都产出 inf/NaN 候选(修复前 ±1e308 全通过校验)。
+    /// ST-AUD-17 / I-017: pathological ranges whose min/max are each finite
+    /// but whose (max−min) overflows to inf must be rejected — otherwise
+    /// Random/LHS sampling `min + r·(max−min)` and grid counting
+    /// `(max−min)/step` both produce inf/NaN candidates (before the fix,
+    /// ±1e308 passed validation).
     #[test]
     fn param_range_span_overflow_rejected() {
         for (min, max) in [(-1e308, 1e308), (1e308, -1e308), (f64::MAX, -f64::MAX)] {
@@ -621,7 +673,7 @@ mod tests {
             let msg = p.grid_point_count().unwrap_err().to_string();
             assert!(msg.contains("跨度"), "{min}/{max}: {msg}");
         }
-        // 跨度有限(即使端点大)仍合法
+        // A finite span (even with large endpoints) remains valid
         let p = ParamRange {
             path: "model.warrior.attack".into(),
             min: -1e6,
@@ -631,28 +683,29 @@ mod tests {
         assert_eq!(p.grid_point_count().unwrap(), 2_000_001);
     }
 
-    /// ST-AUD-17/19 / I-017/I-019:`candidate_count` 与 `plan` 候选数同口径
-    /// (grid/random/LHS 各模式),超限提前 Err;`sim_work` 饱和乘法不 panic。
+    /// ST-AUD-17/19 / I-017/I-019: `candidate_count` matches `plan`'s
+    /// candidate count in every mode (grid/random/LHS) and errs early past
+    /// the cap; `sim_work` saturates without panicking.
     #[test]
     fn candidate_count_matches_plan_and_sim_work_saturates() {
-        // grid:3×3
+        // grid: 3x3
         assert_eq!(grid_spec().candidate_count().unwrap(), 9);
-        // random:samples
+        // random: samples
         let mut r = grid_spec();
         r.mode = SweepMode::Random;
         r.samples = 7;
         assert_eq!(r.candidate_count().unwrap(), 7);
-        // lhs:samples
+        // lhs: samples
         let mut l = grid_spec();
         l.mode = SweepMode::LatinHypercube;
         l.samples = 11;
         assert_eq!(l.candidate_count().unwrap(), 11);
-        // 与 plan 候选数一致(物化路径)
+        // Matches plan's candidate count (materialization path)
         assert_eq!(
             grid_spec().candidate_count().unwrap(),
             grid_spec().plan(1).unwrap().len()
         );
-        // 超上限提前拒绝
+        // Rejected early past the cap
         let mut big = grid_spec();
         big.parameters = vec![ParamRange {
             path: "model.warrior.attack".into(),
@@ -665,15 +718,18 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("超上限"));
-        // sim_work:饱和乘法,极端输入不 panic、不出负数
+        // sim_work: saturating multiplication, no panic or negative on
+        // extreme inputs
         assert_eq!(sim_work(3, 2, 100, 10), 6000);
         let huge = sim_work(usize::MAX, u32::MAX, u32::MAX, u32::MAX);
         assert_eq!(huge, u64::MAX);
         assert_eq!(sim_work(0, 0, 0, 0), 0);
     }
 
-    /// 预算先算账(审核整改 P1):计数与物化点数一致;超大范围在分配前
-    /// 被上限拒绝(修复前先为每维物化完整 grid_points,该用例会先耗尽内存)。
+    /// Budget checked first (audit remediation P1): the count matches the
+    /// materialized point count; oversized ranges are rejected by the cap
+    /// before allocation (before the fix, full grid_points were materialized
+    /// per dimension first — this test would have exhausted memory).
     #[test]
     fn plan_grid_budget_counted_before_materialize() {
         let p = ParamRange {
@@ -697,7 +753,8 @@ mod tests {
         let msg = spec.plan(1).unwrap_err().to_string();
         assert!(msg.contains("超上限"), "{msg}");
 
-        // 双维各自不超、乘积超限:同样在物化前拒绝
+        // Each dimension within its own cap but the product over the cap:
+        // also rejected before materialization
         spec.parameters = vec![
             ParamRange {
                 path: "model.warrior.attack".into(),
@@ -755,15 +812,16 @@ mod tests {
             samples: 0,
             targets: vec![],
         };
-        // 501^3 > 上限
+        // 501^3 > cap
         assert!(spec.plan(1).unwrap_err().to_string().contains("超上限"));
-        // 缩到两维并收窄:100^2 = 上限本身,边界内放行(判据是严格大于)
+        // Narrow to two dimensions: 100^2 = the cap itself, admitted at the
+        // boundary (the check is strictly greater)
         spec.parameters.truncate(2);
         for p in &mut spec.parameters {
             p.max = 99.0;
         }
         assert_eq!(spec.plan(1).unwrap().len(), 100 * 100);
-        spec.parameters[1].max = 100.0; // 101^2 > 上限
+        spec.parameters[1].max = 100.0; // 101^2 > cap
         assert!(spec.plan(1).unwrap_err().to_string().contains("超上限"));
     }
 
@@ -772,7 +830,7 @@ mod tests {
         let mut spec = grid_spec();
         spec.mode = SweepMode::Random;
         spec.samples = 7;
-        spec.parameters[0].step = 1.0; // Random 不用 step
+        spec.parameters[0].step = 1.0; // Random ignores step
         let a = spec.plan(42).unwrap();
         let b = spec.plan(42).unwrap();
         assert_eq!(a.len(), 7);
@@ -790,12 +848,13 @@ mod tests {
         let mut spec = grid_spec();
         spec.mode = SweepMode::LatinHypercube;
         spec.samples = 12;
-        spec.parameters[0].step = 1.0; // LHS 不用 step
+        spec.parameters[0].step = 1.0; // LHS ignores step
         let a = spec.plan(42).unwrap();
         let b = spec.plan(42).unwrap();
         assert_eq!(a.len(), 12);
         assert_eq!(a, b, "同种子采样必须确定");
-        // 分层性质:每维排序后逐层恰一点(floor((v-min)/层宽) = 层号)
+        // Stratification property: after sorting, exactly one point per
+        // stratum (floor((v-min)/stratum width) = stratum index)
         let (min, max) = (90.0, 110.0);
         let width = (max - min) / 12.0;
         let mut vs: Vec<f64> = a.iter().map(|c| c["model.warrior.attack"]).collect();
@@ -805,7 +864,8 @@ mod tests {
             let stratum = ((v - min) / width + 1e-9).floor();
             assert_eq!(stratum, i as f64, "第 {i} 层恰一点,实际 {v}");
         }
-        // 洗牌生效:未排序的原始序不应严格递增(概率 1-ε)
+        // Shuffling took effect: the unsorted original order must not be
+        // strictly increasing (with probability 1-ε)
         let raw: Vec<f64> = a.iter().map(|c| c["model.warrior.attack"]).collect();
         assert!(
             !raw.windows(2).all(|w| w[0] < w[1]),
@@ -813,7 +873,7 @@ mod tests {
         );
         let c = spec.plan(43).unwrap();
         assert_ne!(a, c, "不同种子应有不同采样(概率 1-ε)");
-        // samples=0 拒绝
+        // samples=0 rejected
         spec.samples = 0;
         assert!(spec.plan(1).unwrap_err().to_string().contains("≥ 1"));
     }
@@ -845,7 +905,7 @@ mod tests {
             ci95_hi: 0.2,
         };
         assert_eq!(judge(&t, &s), ConstraintVerdict::Pass);
-        // 边界相切也算完全在内(闭区间)
+        // Touching the boundary still counts as fully inside (closed interval)
         let s = SampleStats {
             n: 5,
             mean: 0.5,
@@ -854,7 +914,7 @@ mod tests {
             ci95_hi: 1.0,
         };
         assert_eq!(judge(&t, &s), ConstraintVerdict::Pass);
-        // CI 与下边界相交
+        // CI crossing the lower boundary
         let s = SampleStats {
             n: 5,
             mean: 0.05,
@@ -863,7 +923,7 @@ mod tests {
             ci95_hi: 0.05,
         };
         assert_eq!(judge(&t, &s), ConstraintVerdict::Borderline);
-        // 完全在外:CI 整体在窄区间上界之外
+        // Fully outside: CI entirely above the narrow interval's upper bound
         let t = Target {
             metric: MetricKey::WinRate,
             min: Some(0.0),
@@ -878,7 +938,7 @@ mod tests {
             ci95_hi: 0.6,
         };
         assert_eq!(judge(&t, &s), ConstraintVerdict::Fail);
-        // 单侧约束
+        // One-sided constraint
         let t = Target {
             metric: MetricKey::ChurnRate,
             min: None,
@@ -893,8 +953,9 @@ mod tests {
             ci95_hi: 0.02,
         };
         assert_eq!(judge(&t, &s), ConstraintVerdict::Pass);
-        // ST-AUD-01:I-001 残余——零宽退化(n=1 或 CI lo==hi)不得判 PASS,
-        // 统一归 BORDERLINE(「无法结论」语义)。
+        // ST-AUD-01: I-001 remainder — a zero-width degenerate (n=1 or
+        // CI lo==hi) must not be judged PASS; uniformly classified as
+        // BORDERLINE ("inconclusive" semantics).
         let degenerate = SampleStats {
             n: 5,
             mean: 0.01,
@@ -909,10 +970,12 @@ mod tests {
         );
     }
 
-    /// R2 验收(文档 24 章):sweep 保底长度出推荐区间——扫
-    /// model.gacha.pity_hard ∈ {10..50},hard 约束「期望抽数 ≤ 30」。
-    /// E[T](H) = (1 − 0.98^H)/0.02:H = 40 → 27.7 全过,H = 50 → 31.8 不过,
-    /// 解析交点 H ≈ 45.7 → 上端点应插值落在 40–50 之间且贴近 45.7。
+    /// R2 acceptance (doc ch. 24): the sweep over pity length yields a
+    /// recommended interval — sweep model.gacha.pity_hard ∈ {10..50} with
+    /// the hard constraint "expected pulls ≤ 30".
+    /// E[T](H) = (1 − 0.98^H)/0.02: H = 40 → 27.7 passes, H = 50 → 31.8
+    /// fails, analytic crossing H ≈ 45.7 → the upper endpoint should
+    /// interpolate inside 40–50 and land near 45.7.
     #[test]
     fn gacha_sweep_pity_recommends_interval() {
         let base = SimConfig {
@@ -951,10 +1014,12 @@ mod tests {
             .iter()
             .map(|c| run_candidate(&base, &spec, c))
             .collect();
-        // 解析对账:E[T](H) = (1 − 0.98^H)/0.02(截断几何闭式)
+        // Analytic reconciliation: E[T](H) = (1 − 0.98^H)/0.02 (truncated
+        // geometric, closed form)
         let et_at = |h: f64| (1.0 - 0.98_f64.powf(h)) / 0.02;
         assert!((et_at(50.0) - 31.79).abs() < 0.01);
-        // H = 10 与 50 的候选点应各在一侧(低保底轻松达标,50 抽必超)
+        // The H = 10 and H = 50 candidates should sit on opposite sides
+        // (a small pity clears easily, 50 pulls must exceed)
         let stat_at_h = |h: f64| -> f64 {
             results
                 .iter()
@@ -998,18 +1063,24 @@ mod tests {
             kind: TargetKind::Hard,
         }];
         let mut cands = spec.plan(1).unwrap();
-        // 62e1185 起怪物 m_defense 150:grid_spec 攻 90–110 全部破不了防
-        // (dmg=1/轮,战全负 → win_rate=0,其对称 CI 跨 0 界 → Borderline)。
-        // 把该候选的攻提到 200 恢复「可胜、胜率 CI 严格入 [0,1] → Pass」:
-        // tier 0 dmg=200-150=50,⌈250/50⌉=5 轮 ≤ 预算,门②承伤 0.85·80·5=340
-        // ≤ 800,选 0 层稳胜。此测试验证 run_candidate 汇总与判定机制,
-        // 攻击具体值非契约内容,故局部覆盖而非改共享的 grid_spec。
+        // As of 62e1185 monsters have m_defense 150: grid_spec attacks
+        // 90–110 cannot break defense at all (dmg=1/round, all battles lost
+        // → win_rate=0, whose symmetric CI crosses 0 → Borderline). Raising
+        // this candidate's attack to 200 restores "winnable, win-rate CI
+        // strictly inside [0,1] → Pass": tier 0 dmg=200-150=50, ⌈250/50⌉=5
+        // rounds ≤ budget, gate 2 damage taken 0.85·80·5=340 ≤ 800, so
+        // tier 0 wins reliably. This test exercises run_candidate's summary
+        // and verdict machinery; the concrete attack value is not contract
+        // content, so it is overridden locally rather than changing the
+        // shared grid_spec.
         cands[0].insert("model.warrior.attack".into(), 200.0);
         let r = run_candidate(&base, &spec, &cands[0]);
         assert!(matches!(r.status, CandidateStatus::Ok));
-        // 全部指标进汇总;gacha_pulls_to_hit 与 loot_gold_per_player 在各自
-        // 节未配置时 extract 为 None,被 filter_map 跳过(每键 +1 个 None 槽
-        // 即 −1 条汇总;默认配置两节都未配置)
+        // All metrics enter the summary; gacha_pulls_to_hit and
+        // loot_gold_per_player return None from extract when their sections
+        // are unconfigured and are skipped by filter_map (each key's None
+        // slot is one missing summary; the default config leaves both
+        // sections unconfigured)
         assert_eq!(r.metric_stats.len(), MetricKey::ALL.len() - 2);
         let win = r
             .metric_stats
@@ -1019,7 +1090,7 @@ mod tests {
         assert_eq!(win.1.n, 3);
         assert_eq!(r.target_outcomes.len(), 1);
         assert_eq!(r.target_outcomes[0].verdict, ConstraintVerdict::Pass);
-        // 候选值确实生效
+        // The candidate value actually took effect
         assert_eq!(r.values["model.warrior.attack"], 200.0);
     }
 
@@ -1032,7 +1103,7 @@ mod tests {
         };
         let spec = grid_spec();
         let cands = spec.plan(1).unwrap();
-        // p_hit 越界:apply 通过,validate 拦截
+        // p_hit out of range: apply passes, validate rejects
         let mut bad = cands[0].clone();
         bad.insert("model.combat.p_hit".into(), 1.5);
         let r = run_candidate(&base, &spec, &bad);
@@ -1040,17 +1111,22 @@ mod tests {
             CandidateStatus::ConfigError(ref e) => assert!(e.contains("命中概率"), "{e}"),
             other => panic!("应为 ConfigError,实际 {other:?}"),
         }
-        // 负值在寻址层就拦
+        // Negative values are rejected at the addressing layer
         let mut neg = cands[0].clone();
         neg.insert("model.warrior.defense".into(), -5.0);
-        // defense 是 i64 允许负?查 apply_numeric:i64 无 unsigned 检查 → 走 validate?初始防御负数 validate 未拦。
-        // 这里只断言:要么 ConfigError 要么 Ok,不 panic(行为明确即可)
+        // defense is i64 — is negative allowed? Checked apply_numeric: i64
+        // has no unsigned check, so it falls to validate; validate does not
+        // reject a negative initial defense. We only assert: either
+        // ConfigError or Ok, never panic (the behavior just needs to be
+        // well-defined)
         let _ = run_candidate(&base, &spec, &neg);
     }
 
-    /// I-006 回归:运行期指标缺席(如 gacha_pulls_to_hit 在 gacha 未配置时
-    /// extract=None)不得把硬约束静默丢弃——target_outcomes 必须仍含该
-    /// 约束,verdict=Missing(显式缺席,候选不得误报全 Ok)。
+    /// I-006 regression: a runtime-absent metric (e.g. gacha_pulls_to_hit
+    /// with extract=None when gacha is unconfigured) must not have its hard
+    /// constraint silently dropped — target_outcomes must still contain the
+    /// constraint with verdict=Missing (explicit absence; candidates must
+    /// not falsely report all-Ok).
     #[test]
     fn run_candidate_missing_runtime_metric_explicit_missing_not_dropped() {
         let base = SimConfig {
@@ -1077,7 +1153,8 @@ mod tests {
         let cands = spec.plan(1).unwrap();
         let r = run_candidate(&base, &spec, &cands[0]);
         assert!(matches!(r.status, CandidateStatus::Ok));
-        // 两条 target 都必须在场:gacha 缺席 → Missing,win_rate 在场 → 判定
+        // Both targets must be present: gacha absent → Missing, win_rate
+        // present → judged
         assert_eq!(r.target_outcomes.len(), 2, "缺席约束不得被静默丢弃");
         let gacha = r
             .target_outcomes

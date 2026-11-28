@@ -29,8 +29,10 @@ fn summary_larger_sample_narrower_interval() {
 #[test]
 #[allow(non_snake_case)]
 fn compare_b_wins_all_verdict_bhigher() {
-    // ST-AUD-01:配对差须有方差——旧夹具 b=a+2.0 使差值零方差,
-    // 新口径下正确地标 InsufficientEvidence,不再冒充 BHigher。
+    // ST-AUD-01: paired differences must have variance — the old fixture
+    // b=a+2.0 gave the differences zero variance; under the new convention
+    // it is correctly flagged InsufficientEvidence, no longer impersonating
+    // BHigher.
     let a = [10.0, 10.5, 9.8, 10.2];
     let b = [12.0, 11.5, 12.5, 11.9];
     let c = compare("m", &a, &b);
@@ -48,11 +50,13 @@ fn compare_crossing_noise_no_difference() {
     assert_eq!(c.verdict, Verdict::NoDifference);
 }
 
-/// I-005 / ST-AUD-05:CRN 配对设计的效应量必须用 d_z = Δ/s_d,
-/// 与配对差 CI 同源;不得再用独立双样本 pooled_sd(口径分叉)。
+/// I-005 / ST-AUD-05: a CRN paired design's effect size must use
+/// d_z = Δ/s_d, sourced from the paired-difference CI; the independent
+/// two-sample pooled_sd is no longer allowed (convention fork).
 #[test]
 fn compare_effect_size_is_paired_dz() {
-    // 构造配对差 d = b - a = {1,2,3,4},mean=2.5,sd≈1.291 → d_z≈1.936
+    // Construct paired differences d = b - a = {1,2,3,4}, mean=2.5,
+    // sd≈1.291 → d_z≈1.936
     let a = [10.0, 10.0, 10.0, 10.0];
     let b = [11.0, 12.0, 13.0, 14.0];
     let c = compare("m", &a, &b);
@@ -113,7 +117,8 @@ fn metric_key_parse_and_extract() {
     );
 }
 
-/// 单 replicate:CI 退化为点估计(df=0 的 t 值是 ∞,须绕开 ∞·0 = NaN)
+/// Single replicate: CI degenerates to a point estimate (the df=0 t value
+/// is ∞; the ∞·0 = NaN path must be avoided)
 #[test]
 fn single_replicate_ci_point_estimate() {
     let s = summarize(&[0.7]);
@@ -123,23 +128,26 @@ fn single_replicate_ci_point_estimate() {
     assert!(s.ci_degraded(), "n==1 的 CI 应标记为零宽退化");
 }
 
-/// ST-AUD-01:n==1 时配对差 CI 零宽,不得按符号判「显著」,
-/// verdict 必须显式标证据不足且 degraded=true。
+/// ST-AUD-01: at n==1 the paired-difference CI has zero width; significance
+/// must not be judged from its sign — the verdict must explicitly flag
+/// insufficient evidence with degraded=true.
 #[test]
 fn compare_single_replicate_verdict_insufficient_evidence() {
     let c = compare("win_rate", &[0.6], &[0.9]);
     assert!(c.degraded);
     assert_eq!(c.verdict, Verdict::InsufficientEvidence);
     assert!((c.diff_ci95_lo - 0.3).abs() < 1e-12 && (c.diff_ci95_hi - 0.3).abs() < 1e-12);
-    // 伪显著旧口径会在此给出 BHigher(CI=[0.3,0.3] 完全在 0 上)——禁止
+    // The old pseudo-significant convention would give BHigher here
+    // (CI=[0.3,0.3] entirely above 0) — forbidden
     assert_ne!(c.verdict, Verdict::BHigher);
 }
 
-/// ST-AUD-01:replicates≥2 但配对差零方差(ss=0)同样零宽 CI,
-/// 同样不得判「显著」。
+/// ST-AUD-01: replicates≥2 but zero paired-difference variance (ss=0) is
+/// also a zero-width CI, and likewise must not be judged "significant".
 #[test]
 fn compare_paired_zero_variance_verdict_insufficient_evidence() {
-    // 差值序列全为 1.5:sd=0,CI=[1.5,1.5],旧口径必判 BHigher
+    // The difference series is all 1.5: sd=0, CI=[1.5,1.5]; the old
+    // convention would have called BHigher
     let a = [10.0, 12.0, 9.0, 13.0, 11.0];
     let b = [11.5, 13.5, 10.5, 14.5, 12.5];
     let c = compare("win_rate", &a, &b);
@@ -149,9 +157,11 @@ fn compare_paired_zero_variance_verdict_insufficient_evidence() {
     assert_eq!((c.diff_ci95_lo, c.diff_ci95_hi), (1.5, 1.5));
 }
 
-/// ST-AUD-01 回归:R≥3 且配对差有方差时行为不变——verdict 三态照旧、
-/// degraded=false、JSON 含 degraded 字段;旧版无该字段的
-/// comparison.json 仍可读回,且按 diff CI 零宽重推导 degraded。
+/// ST-AUD-01 regression: with R≥3 and non-zero paired-difference variance
+/// nothing changes — the three verdict states stay, degraded=false, and the
+/// JSON carries the degraded field; legacy comparison.json files without
+/// the field still read back, with degraded re-derived from a zero-width
+/// diff CI.
 #[test]
 fn compare_normal_replicates_no_regression_and_degraded_flag_serde() {
     let a = [10.0, 10.5, 9.8, 10.2];
@@ -183,13 +193,14 @@ fn compare_normal_replicates_no_regression_and_degraded_flag_serde() {
     );
 }
 
-/// 2026-11-05 审核发现 7:旧 comparison.json 已按旧口径(sd==0 代理)对
-/// 退化数据(n<2 或零方差)写出 verdict=BHigher 且无 degraded 字段,读回
-/// 必须按 diff CI 零宽重推导 degraded=true,不再让「单点当置信区间」
-/// 误判冒充显著。
+/// 2026-11-05 audit finding 7: legacy comparison.json was written under the
+/// old convention (sd==0 proxy) for degenerate data (n<2 or zero variance)
+/// as verdict=BHigher with no degraded field. On read-back, degraded=true
+/// must be re-derived from the zero-width diff CI, so a "single point
+/// wearing a confidence interval" no longer impersonates significance.
 #[test]
 fn legacy_degraded_json_re_derives_degraded_from_zero_width_ci() {
-    // 零宽 diff CI(diff_ci95_lo == diff_ci95_hi)但无 degraded 字段
+    // Zero-width diff CI (diff_ci95_lo == diff_ci95_hi) but no degraded field
     let legacy = serde_json::json!({
         "metric": "win_rate",
         "arm_a": {"n": 4, "mean": 10.0, "sd": 0.3, "ci95_lo": 9.5, "ci95_hi": 10.5},
@@ -206,13 +217,15 @@ fn legacy_degraded_json_re_derives_degraded_from_zero_width_ci() {
     );
 }
 
-/// 2026-11-05 审核发现 6:sd 极小但非零、均值很大使 mean±t·sd/√n 舍入
-/// 塌缩成零宽 CI 时,ci_degraded 必须按 ci95_lo==ci95_hi 判真(旧的
-/// sd==0 代理会漏判);verdict 不得把零宽 CI 判成「显著」。
+/// 2026-11-05 audit finding 6: when a tiny-but-nonzero sd and a huge mean
+/// make mean±t·sd/√n round-collapse into a zero-width CI, ci_degraded must
+/// be true by the ci95_lo==ci95_hi criterion (the old sd==0 proxy missed
+/// this); the verdict must not call a zero-width CI "significant".
 #[test]
 fn zero_width_ci_from_rounding_collapse_is_degraded() {
-    // n=100,配对差在 1e16 与 1e16+2 间交替(arm_a=0):sd≈1.42 非零,
-    // 但 t·sd/√n≈0.28 在 1e16 量级 ULP=2 下舍入塌缩,ci95_lo == ci95_hi。
+    // n=100, paired differences alternating between 1e16 and 1e16+2
+    // (arm_a=0): sd≈1.42 is non-zero, but t·sd/√n≈0.28 round-collapses at
+    // the 1e16 magnitude where ULP=2, giving ci95_lo == ci95_hi.
     let base = 1e16;
     let a: Vec<f64> = (0..100).map(|_| 0.0).collect();
     let b: Vec<f64> = (0..100)
@@ -225,7 +238,7 @@ fn zero_width_ci_from_rounding_collapse_is_degraded() {
     assert_eq!(c.verdict, Verdict::InsufficientEvidence);
 }
 
-// —— compare_arms(WB-03.10:A/B 桥的内核入口)——
+// —— compare_arms (WB-03.10: kernel entry of the A/B bridge) ——
 
 fn test_cfg(days: u32, attack: i64) -> crate::config::SimConfig {
     crate::config::SimConfig {
@@ -244,8 +257,9 @@ fn kernel_arm(cfg: &crate::config::SimConfig, reps: u32) -> Vec<crate::metrics::
     (0..reps).map(|r| crate::sim::run(cfg, r)).collect()
 }
 
-/// 双臂同种子、指标可用:结论与手工 extract + compare 逐字段一致
-/// (桥接层契约 = 内核 compare 语义,不另立统计口径)。
+/// Both arms same seed, metric available: the result matches manual
+/// extract + compare field by field (bridge contract = kernel compare
+/// semantics, no separate statistical convention).
 #[test]
 fn compare_arms_matches_manual_extract_and_compare() {
     let cfg_a = test_cfg(7, 100);
@@ -262,7 +276,7 @@ fn compare_arms_matches_manual_extract_and_compare() {
     assert_eq!(out.arm_b.n, 8);
 }
 
-/// 种子错位:CRN 成对前提破坏,显式拒绝。
+/// Seed mismatch: the CRN pairing precondition is broken; reject explicitly.
 #[test]
 fn compare_arms_rejects_seed_mismatch() {
     let cfg_a = test_cfg(7, 100);
@@ -276,7 +290,8 @@ fn compare_arms_rejects_seed_mismatch() {
     assert!(err.contains("base_seed 不一致"), "{err}");
 }
 
-/// 任一臂指标不可用(天数不足)→ 显式报错,不单臂跳过。
+/// Either arm's metric unavailable (insufficient days) → explicit error,
+/// never a single-arm skip.
 #[test]
 fn compare_arms_rejects_unavailable_metric() {
     let cfg_a = test_cfg(2, 100);
@@ -292,7 +307,8 @@ fn compare_arms_rejects_unavailable_metric() {
     );
 }
 
-/// 长度为 0 / 不等长:等长非零前提,显式拒绝。
+/// Length 0 / unequal lengths: the equal-length non-zero precondition —
+/// reject explicitly.
 #[test]
 fn compare_arms_rejects_length_mismatch_or_empty() {
     let cfg_a = test_cfg(7, 100);
@@ -309,8 +325,9 @@ fn compare_arms_rejects_length_mismatch_or_empty() {
     assert!(err.contains("replicate 数不一致或为 0"), "{err}");
 }
 
-/// 某 replicate extract 为 None(此处:期末无 Power 快照,config 级
-/// unavailable_reason 查不出)→ 显式报错,不 0 填充(WB-03.02)。
+/// Some replicate's extract is None (here: no end-of-run Power snapshot,
+/// which the config-level unavailable_reason cannot detect) → explicit
+/// error, never zero-filled (WB-03.02).
 #[test]
 fn compare_arms_rejects_extract_none() {
     let cfg_a = test_cfg(7, 100);
@@ -327,9 +344,11 @@ fn compare_arms_rejects_extract_none() {
     );
 }
 
-/// results JSON 回读契约(A/B 桥通道):kernel 序列化的结果数组原样
-/// 反序列化回 Vec<RunMetrics>,版本/分群 String 字段与数值逐字段一致;
-/// 序列化形状不因 owned 化改变。
+/// results JSON read-back contract (A/B bridge channel): the kernel-
+/// serialized result array deserializes verbatim back into
+/// Vec<RunMetrics>, version / cohort String fields and numbers matching
+/// field by field; the serialized shape is unchanged by the owned
+/// conversion.
 #[test]
 fn run_metrics_results_json_roundtrip() {
     let cfg = test_cfg(7, 100);
@@ -349,7 +368,7 @@ fn run_metrics_results_json_roundtrip() {
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
 }
 
-// —— 逐日跨 replicate 聚合(P2 内核契约)——
+// —— daily cross-replicate aggregation (P2 kernel contract) ——
 
 fn synthetic_run(
     replicate: u32,
@@ -408,7 +427,8 @@ fn synthetic_run(
     }
 }
 
-/// replicates <2 明确拒绝:单次运行不得套置信带。
+/// replicates <2 rejected explicitly: a single run must not wear a
+/// confidence band.
 #[test]
 fn daily_aggregate_rejects_single_replicate() {
     let err = daily_aggregate_metrics(&[]).unwrap_err().to_string();
@@ -422,7 +442,8 @@ fn daily_aggregate_rejects_single_replicate() {
     assert!(err.contains("当前 1 份"), "{err}");
 }
 
-/// 长度不一致按公共日集取交,交外天数显式报出且不补齐。
+/// Unequal lengths intersect on the common day set; days outside the
+/// intersection are reported explicitly, never padded.
 #[test]
 fn daily_aggregate_uses_day_intersection_and_reports_trims() {
     let runs = [
@@ -448,7 +469,8 @@ fn daily_aggregate_uses_day_intersection_and_reports_trims() {
     );
 }
 
-/// 可选 RunMetrics 字段真实 Some 才聚合;整组 None 时整键缺席,禁 0 填。
+/// Optional RunMetrics fields aggregate only when genuinely Some; when the
+/// whole group is None the entire key is absent — zero-filling forbidden.
 #[test]
 fn daily_aggregate_keeps_optional_metrics_absent_when_unavailable() {
     let runs = [
@@ -462,8 +484,9 @@ fn daily_aggregate_keeps_optional_metrics_absent_when_unavailable() {
     assert!(json.get("retention_d30").is_none(), "{json}");
 }
 
-/// 审核发现 2026-11-04:纯经验掉落(gold 全 0)与未配置 loot 都不可用,
-/// 但原因需区分——前者是「无金币型奖励」,不是「未配置」。
+/// Audit finding 2026-11-04: pure-XP drops (gold all 0) and unconfigured
+/// loot are both unavailable, but the reasons must differ — the former is
+/// "no gold-type rewards", not "unconfigured".
 #[test]
 fn loot_gold_unavailable_reason_distinguishes_pure_xp_from_unconfigured() {
     use crate::config::{LootConfig, LootReward, LootTableConfig};
@@ -499,7 +522,8 @@ fn loot_gold_unavailable_reason_distinguishes_pure_xp_from_unconfigured() {
     );
 }
 
-/// inflation 第 1 天无定义:该日整键缺席;其余字段 CI 与手算样本一致。
+/// inflation is undefined on day 1: the whole key is absent that day; the
+/// other fields' CIs match hand-computed sample statistics.
 #[test]
 fn daily_aggregate_matches_manual_sample_statistics() {
     let runs = (0..4)
@@ -515,8 +539,8 @@ fn daily_aggregate_matches_manual_sample_statistics() {
     assert!(day2.inflation.is_some(), "day2 inflation 有定义,须进统计");
 
     let active = day1.active.as_ref().unwrap();
-    // replicate 0..4、day 1 的 active = ((day-1+replicate)%4)*2 → 值集 {0,2,4,6}
-    // mean=3;Σ(x−mean)²=9+1+1+9=20;样本 sd = sqrt(20/(n-1=3)) ≈ 2.581988897471611
+    // replicates 0..4, day 1: active = ((day-1+replicate)%4)*2 → values {0,2,4,6}
+    // mean=3; Σ(x−mean)²=9+1+1+9=20; sample sd = sqrt(20/(n-1=3)) ≈ 2.581988897471611
     let expected_sd = (20.0_f64 / 3.0).sqrt();
     let half = t_critical_975(3) * expected_sd / (4.0_f64.sqrt());
     assert_eq!(active.n, 4);

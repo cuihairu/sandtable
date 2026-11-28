@@ -1,4 +1,5 @@
-//! 契约导出 / 参考导入 / 回流约定的回归测试(设计文档 §6 阶段 0–2)。
+//! Regression tests for contract export / reference import / backflow
+//! conventions (design doc §6 phases 0–2).
 
 use sandtable_engine::backflow::{backflow_load, backflow_matches, BackflowReport, MetricPoint};
 use sandtable_engine::contract::{
@@ -21,7 +22,7 @@ fn pokemon() -> EngineContract {
     export_from_yaml(&pokemon_yaml()).expect("pokemon.yaml 导出应通过 validate")
 }
 
-// —— 阶段 0:契约 v0 草案 ——
+// —— Phase 0: contract v0 draft ——
 
 #[test]
 fn pokemon_contract_carries_semantic_layer() {
@@ -31,13 +32,13 @@ fn pokemon_contract_carries_semantic_layer() {
     assert_eq!(c.config_hash.len(), 64);
     assert!(c.config_hash.bytes().all(|b| b.is_ascii_hexdigit()));
 
-    // 战斗:比值口径 + 有效值导出
+    // Combat: ratio convention + effective values exported
     assert_eq!(c.model.combat.damage_model, "ratio");
     assert_eq!(c.model.combat.ratio_k, 260.0);
     assert_eq!(c.model.combat.p_hit, 0.95);
     assert_eq!(c.model.combat.max_rounds, 32);
 
-    // 练级产出面与行为配置
+    // Training reward surface and behavior config
     let training = c.model.training.as_ref().expect("pokemon 配了练级面");
     assert_eq!(training.xp, 300);
     assert_eq!(training.gold, 100);
@@ -45,7 +46,7 @@ fn pokemon_contract_carries_semantic_layer() {
     assert_eq!(c.model.behavior.core.sessions_int, 2);
     assert_eq!(c.model.behavior.whale.sessions_int, 5);
 
-    // 公式槽(默认表达式原文)
+    // Formula slots (default expression text)
     assert_eq!(c.model.formula.xp_needed, "xp_base * level ^ xp_pow");
 }
 
@@ -71,7 +72,8 @@ fn pokemon_tier_table_exports_effective_rewards() {
         .as_ref()
         .expect("pokemon 配了逐层表");
     assert_eq!(rows.len(), 8);
-    // 行内 gold / xp 缺省 → 几何回退取整(reward · growth^tier 截断)
+    // Inline gold / xp absent → geometric fallback with truncation (reward ·
+    // growth^tier)
     assert_eq!(rows[0].hp, 165);
     assert_eq!(rows[0].gold, 1400);
     assert_eq!(rows[0].xp, 1080);
@@ -90,17 +92,19 @@ fn absent_options_export_as_none() {
 fn default_config_exports_difference_model_effective() {
     let cfg = sandtable_core::config::SimConfig::default();
     let c = export(&cfg).unwrap();
-    // 缺省口径导出为显式 "difference"(有效值纪律,消费方不背沙盘缺省表)
+    // Default convention exported as explicit "difference" (effective-value
+    // discipline: consumers don't carry the sandtable default table)
     assert_eq!(c.model.combat.damage_model, "difference");
     assert_eq!(c.model.combat.ratio_k, 1.0);
-    // 无逐层表 → 几何参数在场
+    // No tier table → geometric parameters are present
     assert!(c.model.dungeon.tier_table.is_none());
     assert_eq!(c.model.dungeon.tiers, 8);
 }
 
 #[test]
 fn export_rejects_invalid_config() {
-    // players = 0:load_str 通过(校验在导出前),export 的同源 validate 拦截
+    // players = 0: load_str passes (validation happens before export); export's
+    // same-source validate rejects
     let yaml =
         "schema_version: '1'\nscenario:\n  population: 0\n  duration: 30d\n  seed: 1\nmodel: {}\n";
     let err = export_from_yaml(yaml).expect_err("players=0 应被 validate 拦");
@@ -115,12 +119,14 @@ fn export_json_is_deterministic() {
     let cfg = pokemon_config();
     let contract = export(&cfg).unwrap();
     assert_eq!(export_json(&cfg).unwrap(), contract.to_json());
-    // 同配置两次导出逐字一致(确定性纪律)
+    // Exporting the same config twice is verbatim identical (determinism
+    // discipline)
     assert_eq!(contract.to_json(), export_json(&cfg).unwrap());
 }
 
-// 掉落结算面进契约(docs/loot-settlement-design.md §6):表 + 胜利绑定 +
-// 条目数额全量导出,参考导入器按同口径校验。
+// Loot settlement enters the contract (docs/loot-settlement-design.md §6):
+// tables + victory binding + item amounts all exported; the reference
+// importer validates on the same convention.
 #[test]
 fn loot_settlement_contract_roundtrip() {
     let yaml = concat!(
@@ -150,14 +156,15 @@ fn loot_settlement_contract_roundtrip() {
     let loaded = load(&contract.to_json()).expect("契约应能被参考导入器重新加载");
     assert_eq!(loaded, contract, "掉落节导出 / 加载应等价");
 
-    // 胜利绑定指向不存在的表:导入器显式拒绝
+    // Victory binding pointing at a missing table: the importer rejects it
+    // explicitly
     let mut broken = contract.clone();
     broken.model.loot.as_mut().unwrap().on_victory = "nope".into();
     let err = load(&broken.to_json()).expect_err("on_victory 指向缺失表应被拒");
     assert!(err.to_string().contains("on_victory"), "{err}");
 }
 
-// —— 阶段 1:参考导入器 + 回归 ——
+// —— Phase 1: reference importer + regression ——
 
 #[test]
 fn roundtrip_export_load_eq() {
@@ -214,7 +221,7 @@ fn importer_rejects_unknown_damage_model() {
     assert!(err.to_string().contains("damage_model"));
 }
 
-// —— 阶段 2:回流约定 ——
+// —— Phase 2: backflow conventions ——
 
 fn pokemon_backflow() -> BackflowReport {
     let metric = sandtable_core::experiment::MetricKey::ALL[0];

@@ -1,15 +1,21 @@
-//! 引擎无关 JSON 契约:结构定义与导出器。
+//! Engine-agnostic JSON contract: structure definitions and exporter.
 //!
-//! 契约面只承载沙盘**语义层**(设计文档 §3.1:数值表、公式 / 曲线、掉落表、
-//! 抽卡配置、行为配置);UI / 布局 / 动画等引擎侧概念不导出。
+//! The contract surface carries only the sandtable's **semantic layer**
+//! (design doc §3.1: numeric tables, formulas / curves, loot tables, gacha
+//! config, behavior config); engine-side concepts such as UI / layout /
+//! animation are not exported.
 //!
-//! 导出纪律:
-//! - **有效值导出**:缺省即语义明确的标量一律导出生效值(如 `damage_model`
-//!   缺省 → `"difference"`、`ratio_k` 缺省 → `1.0`),消费方不必复制沙盘缺省表;
-//! - **行内产出缺省回退几何**:逐层表行 `gold / xp` 缺省时按
-//!   `reward_gold · reward_gold_growth^tier` 取整导出(与 core `monster_of`
-//!   同公式),引擎侧拿到整数,无需复制公式;
-//! - **确定性**:字段序 = 结构体声明序,BTreeMap 键序固定,与 core 确定性纪律一致。
+//! Export disciplines:
+//! - **Effective values exported**: scalars with unambiguous defaults are
+//!   always exported as their effective values (e.g. `damage_model` default →
+//!   `"difference"`, `ratio_k` default → `1.0`), so consumers need not copy
+//!   the sandtable default table;
+//! - **Inline rewards fall back to geometry**: when a tier-table row's
+//!   `gold / xp` is absent, export the rounded value of
+//!   `reward_gold · reward_gold_growth^tier` (same formula as core's
+//!   `monster_of`); the engine side receives integers with no formula to copy;
+//! - **Determinism**: field order = struct declaration order, BTreeMap key
+//!   order fixed — consistent with core's determinism discipline.
 
 use std::collections::BTreeMap;
 
@@ -18,62 +24,64 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 
-/// 契约语义版本(设计文档 §3.2:语义变更走加法;删除 / 改义须升 major)。
+/// Contract semantic version (design doc §3.2: semantic changes are
+/// additive; removals / meaning changes require a major bump).
 pub const SCHEMA_VERSION: &str = "0.1.0";
 
-/// 契约文件 kind 标记(与回流文件区分)。
+/// Contract file kind marker (distinguishes it from backflow files).
 pub const KIND_CONTRACT: &str = "sandtable-engine-contract";
 
-/// 回流文件 kind 标记。
+/// Backflow file kind marker.
 pub const KIND_BACKFLOW: &str = "sandtable-engine-backflow";
 
-/// 契约 / 回流文件扩展名( `.engine.json` )。
+/// Contract / backflow file extension (`.engine.json`).
 pub const FILE_EXTENSION: &str = "engine.json";
 
-/// 契约顶层。
+/// Contract top level.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EngineContract {
-    /// 文件种类标记,恒为 [`KIND_CONTRACT`]。
+    /// File kind marker, always [`KIND_CONTRACT`].
     pub kind: String,
-    /// 契约语义版本,当前 [`SCHEMA_VERSION`]。
+    /// Contract semantic version, currently [`SCHEMA_VERSION`].
     pub schema_version: String,
-    /// 沙盘配置哈希(scenario + model 全量),供引擎侧回指沙盘运行结果。
+    /// Sandtable config hash (full scenario + model), letting the engine side
+    /// point back to the sandtable run result.
     pub config_hash: String,
-    /// 语义层模型。
+    /// Semantic-layer model.
     pub model: ModelContract,
 }
 
-/// 语义层模型(对应 `SimConfig` 的 model 节)。
+/// Semantic-layer model (corresponds to the model section of `SimConfig`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelContract {
-    /// 玩家初始数值。
+    /// Player starting values.
     pub warrior: WarriorContract,
-    /// Whale 分群成长倍率(金币 / 经验获取 ×N)。
+    /// Whale cohort gain multiplier (gold / XP earned ×N).
     pub whale_gain_mult: i64,
-    /// 战斗数值。
+    /// Combat values.
     pub combat: CombatContract,
-    /// 副本 / 怪物层数。
+    /// Dungeon / monster tiers.
     pub dungeon: DungeonContract,
-    /// 行为概率(按分群)。
+    /// Behavior probabilities (per cohort).
     pub behavior: BehaviorContract,
-    /// 练级产出面(缺省 None = 无练级环)。
+    /// Training reward surface (None default = no training loop).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub training: Option<TrainingContract>,
-    /// 成长 / 强化数值。
+    /// Progression / upgrade values.
     pub progression: ProgressionContract,
-    /// 公式槽(受控表达式原文)。
+    /// Formula slots (controlled expression text).
     pub formula: FormulaContract,
-    /// 流失机制。
+    /// Churn mechanics.
     pub churn: ChurnContract,
-    /// 掉落加权表(缺省 None = 未配置掉落表)。
+    /// Weighted loot tables (None default = no loot table configured).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loot: Option<LootContract>,
-    /// 抽卡保底(缺省 None = 无抽卡系统)。
+    /// Gacha pity (None default = no gacha system).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gacha: Option<GachaContract>,
 }
 
-/// 玩家初始数值。
+/// Player starting values.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WarriorContract {
     pub attack: i64,
@@ -81,62 +89,65 @@ pub struct WarriorContract {
     pub hp: i64,
 }
 
-/// 战斗数值。
+/// Combat values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CombatContract {
-    /// 玩家命中概率。
+    /// Player hit probability.
     pub p_hit: f64,
-    /// 怪物命中概率。
+    /// Monster hit probability.
     pub p_hit_monster: f64,
-    /// 伤害浮动半宽。
+    /// Damage variation half-width.
     pub dmg_var: i64,
-    /// 最大轮数。
+    /// Maximum rounds.
     pub max_rounds: u32,
-    /// 伤害口径(有效值:`"difference"` | `"ratio"`)。
+    /// Damage model convention (effective value: `"difference"` | `"ratio"`).
     pub damage_model: String,
-    /// 比值口径比例参数(有效值;非 ratio 口径时为缺省 1.0)。
+    /// Ratio-model scale parameter (effective value; defaults to 1.0 when
+    /// the convention is not ratio).
     pub ratio_k: f64,
 }
 
-/// 副本 / 怪物层数(几何参数恒导出;逐层表存在时附有效值行)。
+/// Dungeon / monster tiers (geometry parameters always exported; when a
+/// tier table exists, rows with effective values are attached).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DungeonContract {
-    /// 层数(0 起)。
+    /// Number of tiers (0-based).
     pub tiers: u32,
-    /// 第 0 层怪物 hp。
+    /// Tier-0 monster hp.
     pub m_hp: i64,
-    /// 第 0 层怪物 attack。
+    /// Tier-0 monster attack.
     pub m_attack: i64,
-    /// 第 0 层怪物 defense。
+    /// Tier-0 monster defense.
     pub m_defense: i64,
-    /// 每层成长倍率。
+    /// Per-tier growth multiplier.
     pub tier_growth: f64,
-    /// 第 0 层产出 gold。
+    /// Tier-0 gold reward.
     pub reward_gold: i64,
-    /// 第 0 层产出 xp。
+    /// Tier-0 XP reward.
     pub reward_xp: i64,
-    /// 金币逐层增长率。
+    /// Per-tier gold growth rate.
     pub reward_gold_growth: f64,
-    /// 经验逐层增长率。
+    /// Per-tier XP growth rate.
     pub reward_xp_growth: f64,
-    /// 逐层显式表(行内 gold / xp 已按几何回退取整为有效值)。
+    /// Explicit tier table (row gold / xp already rounded to effective
+    /// values via the geometric fallback).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_table: Option<Vec<TierRowContract>>,
 }
 
-/// 逐层怪物数值一行(有效值)。
+/// One row of per-tier monster values (effective values).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TierRowContract {
     pub hp: i64,
     pub attack: i64,
     pub defense: i64,
-    /// 该层产出金币(有效值)。
+    /// Gold reward for this tier (effective value).
     pub gold: i64,
-    /// 该层产出经验(有效值)。
+    /// XP reward for this tier (effective value).
     pub xp: i64,
 }
 
-/// 行为概率(按分群)。
+/// Behavior probabilities (per cohort).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BehaviorContract {
     pub casual: ActorBehaviorContract,
@@ -144,7 +155,7 @@ pub struct BehaviorContract {
     pub whale: ActorBehaviorContract,
 }
 
-/// 单个分群的行为概率。
+/// Behavior probabilities for a single cohort.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActorBehaviorContract {
     pub sessions_int: u32,
@@ -154,14 +165,14 @@ pub struct ActorBehaviorContract {
     pub p_training: f64,
 }
 
-/// 练级产出面。
+/// Training reward surface.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TrainingContract {
     pub xp: i64,
     pub gold: i64,
 }
 
-/// 成长 / 强化数值。
+/// Progression / upgrade values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProgressionContract {
     pub xp_base: i64,
@@ -175,13 +186,14 @@ pub struct ProgressionContract {
     pub upgrade_attack_gain: i64,
 }
 
-/// 公式槽(受控表达式原文;变量白名单见沙盘 formula 节)。
+/// Formula slots (controlled expression text; variable whitelist is in the
+/// sandtable's formula section).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormulaContract {
     pub xp_needed: String,
 }
 
-/// 流失机制。
+/// Churn mechanics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChurnContract {
     pub p_base: f64,
@@ -189,7 +201,8 @@ pub struct ChurnContract {
     pub stall_days: u32,
 }
 
-/// 掉落结算配置(表 + 胜利绑定 + 条目数额;键序固定)。
+/// Loot settlement config (tables + victory binding + item amounts; key
+/// order fixed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LootContract {
     pub rate_mult: f64,
@@ -198,20 +211,20 @@ pub struct LootContract {
     pub rewards: BTreeMap<String, LootRewardContract>,
 }
 
-/// 一张掉落表的项权重(项名 → 权重;键序固定)。
+/// Item weights for one loot table (item name → weight; key order fixed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LootTableContract {
     pub weights: BTreeMap<String, f64>,
 }
 
-/// 一个掉落条目的产出数额(表条目 → 数额;键序固定)。
+/// Reward amounts for one loot item (table entry → amount; key order fixed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LootRewardContract {
     pub gold: i64,
     pub xp: i64,
 }
 
-/// 抽卡保底。
+/// Gacha pity.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GachaContract {
     pub base_rate: f64,
@@ -220,14 +233,17 @@ pub struct GachaContract {
     pub pity_soft_step: f64,
 }
 
-/// 几何回退取整(与 core `monster_of` 同公式:`base · growth^tier` 截断)。
+/// Geometric fallback with truncation (same formula as core's `monster_of`:
+/// `base · growth^tier`, truncated).
 fn tier_reward(base: i64, growth: f64, tier: usize) -> i64 {
     (base as f64 * growth.powi(tier as i32)) as i64
 }
 
-/// 导出契约(设计文档 §3.4:导出前走 `validate_config` 同源校验)。
+/// Export the contract (design doc §3.4: run the same `validate_config`
+/// validation before exporting).
 ///
-/// 不产出「沙盘自己都跑不通」的契约;校验失败透传 `core::Error`。
+/// Never produce a contract the sandtable itself could not run; validation
+/// failures are forwarded as `core::Error`.
 pub fn export(cfg: &SimConfig) -> Result<EngineContract> {
     sandtable_core::config::validate(cfg)?;
     Ok(EngineContract {
@@ -330,7 +346,8 @@ impl ModelContract {
 impl DungeonContract {
     fn export(cfg: &SimConfig) -> Self {
         let d = &cfg.dungeon;
-        // 行内 gold / xp 缺省回退几何,取整为有效值(与 core monster_of 同公式)
+        // Inline gold / xp fall back to geometry when absent, truncated to
+        // effective values (same formula as core monster_of)
         let tier_table = d.tier_table.as_ref().map(|rows| {
             rows.iter()
                 .enumerate()
@@ -384,19 +401,20 @@ impl ActorBehaviorContract {
     }
 }
 
-/// 契约序列化(稳定字段序;消费方写盘用)。
+/// Contract serialization (stable field order; for consumers writing files).
 impl EngineContract {
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("契约为纯数据结构,序列化不会失败")
     }
 }
 
-/// 供测试与脚本使用的便捷入口。
+/// Convenience entry point for tests and scripts.
 pub fn export_json(cfg: &SimConfig) -> Result<String> {
     Ok(export(cfg)?.to_json())
 }
 
-/// YAML 场景 → 契约(经 `core::scenario::load_str` 同源加载)。
+/// YAML scenario → contract (loaded through `core::scenario::load_str` for
+/// the same loading semantics).
 pub fn export_from_yaml(yaml: &str) -> Result<EngineContract> {
     let cfg = sandtable_core::scenario::load_str(yaml)?;
     export(&cfg)
@@ -408,7 +426,7 @@ mod tests {
 
     #[test]
     fn tier_reward_matches_core_formula() {
-        // core monster_of:reward_gold · reward_gold_growth^tier 截断
+        // core monster_of: reward_gold · reward_gold_growth^tier, truncated
         assert_eq!(tier_reward(1400, 1.26, 0), 1400);
         assert_eq!(
             tier_reward(1400, 1.26, 7),

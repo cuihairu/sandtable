@@ -1,25 +1,32 @@
-//! 敏感性分析(文档 14 章):MVP 用 OAT 弹性,直接从 Grid 扫描数据提取,
-//! 零额外仿真成本。
+//! Sensitivity analysis (doc ch. 14): the MVP uses OAT elasticity, extracted
+//! directly from Grid sweep data at zero extra simulation cost.
 //!
-//! 定义(中心差分,δ 默认 5%):
+//! Definition (central difference, δ defaults to 5%):
 //!
 //! ```text
 //! E(p → Y) ≈ [Y(p₀+δp₀) − Y(p₀−δp₀)] / (2δ · Y₀)
 //! ```
 //!
-//! 含义:p 变化 1%,Y 变化约 E%,无量纲,跨参数跨指标可比。重要度绑定
-//! 单个指标,输出"参数 × 指标"矩阵,不做全局单一排序。
+//! Meaning: a 1% change in p moves Y by roughly E%. Dimensionless, comparable
+//! across parameters and metrics. Importance is bound to a single metric and
+//! reported as a "parameter × metric" matrix — no single global ranking.
 //!
-//! 局限(文档 14 章写明):OAT 看不到交互作用;弹性只在基线邻域成立,
-//! 不可外推;换指标须重算。
+//! Limitations (stated in doc ch. 14): OAT cannot see interactions; elasticity
+//! only holds in the baseline's neighborhood and must not be extrapolated;
+//! switching metrics requires recomputation.
 //!
-//! 数据纪律:
-//! - 只取"其他参数都在基线值上"的候选切片(单轴可分),没有切片如实报
-//!   [`SensNote::NotIsolated`];
-//! - 基线两侧无格点包夹报 [`SensNote::NoBracket`],不硬算;
-//! - 格点不落在探针 p₀ ± δp₀ 上时,取两侧最近格点,实际步长按
-//!   [`Elasticity::delta_eff`] 重报——区间端点可追溯;
-//! - 弹性区间由两端指标的 CI 区间差保守传播,跨零标注不显著。
+//! Data discipline:
+//! - Only candidate slices where "all other parameters sit at baseline" are
+//!   used (single-axis separable); when no slice exists, report
+//!   [`SensNote::NotIsolated`] honestly;
+//! - No grid points bracketing the baseline on both sides →
+//!   [`SensNote::NoBracket`], never force the computation;
+//! - When grid points do not land on the probes p₀ ± δp₀, take the nearest
+//!   grid points on both sides and re-report the effective step via
+//!   [`Elasticity::delta_eff`] — interval endpoints stay traceable;
+//! - The elasticity interval propagates conservatively from the CI interval
+//!   difference of the two endpoint metrics; crossing zero is flagged
+//!   not-significant.
 
 use serde::Serialize;
 
@@ -28,22 +35,25 @@ use crate::experiment::{MetricKey, SampleStats};
 use crate::registry::read_numeric;
 use crate::sweep::{CandidateResult, SweepSpec};
 
-/// 默认相对步长 δ(文档 14 章)。
+/// Default relative step δ (doc ch. 14).
 pub const DEFAULT_DELTA: f64 = 0.05;
 
-/// 数据可用性备注:不可算时如实标注,不静默给数。
+/// Data availability note: when a value cannot be computed, flag it honestly
+/// instead of silently returning numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SensNote {
-    /// 正常中心差分
+    /// Normal central difference
     Ok,
-    /// 基线两侧无格点包夹(基线在网格边缘),无法差分
+    /// No grid points bracketing the baseline on both sides (baseline at the
+    /// grid edge); differencing impossible
     NoBracket,
-    /// 网格没有"其他参数都在基线值上"的候选切片,OAT 不可分
+    /// The grid has no candidate slice with "all other parameters at
+    /// baseline"; OAT is not separable
     NotIsolated,
-    /// 指标缺失(天数不足 / 候选配置错误)
+    /// Metric missing (insufficient days / invalid candidate config)
     MissingMetric,
-    /// 参数或指标基线为 0,相对弹性无定义
+    /// Parameter or metric baseline is 0; relative elasticity undefined
     ZeroBaseline,
 }
 
@@ -59,33 +69,35 @@ impl SensNote {
     }
 }
 
-/// 一条弹性:参数 p 对指标 Y,在基线邻域。
+/// One elasticity: parameter p on metric Y, in the baseline neighborhood.
 #[derive(Debug, Clone, Serialize)]
 pub struct Elasticity {
-    /// 被扫参数(注册表路径)
+    /// Swept parameter (registry path)
     pub param: String,
     pub metric: MetricKey,
-    /// 点估计 E ≈ [Y₊ − Y₋] / (2·δ_eff·Y₀)
+    /// Point estimate E ≈ [Y₊ − Y₋] / (2·δ_eff·Y₀)
     pub e: f64,
-    /// 保守区间:由两端指标的 CI 区间差传播
+    /// Conservative interval: propagated from the CI interval difference of
+    /// the two endpoint metrics
     pub e_lo: f64,
     pub e_hi: f64,
-    /// 实际使用的相对步长:(p₊ − p₋) / (2·|p₀|)
+    /// Effective relative step actually used: (p₊ − p₋) / (2·|p₀|)
     pub delta_eff: f64,
-    /// 区间不跨零(文档 14 章:跨零标注"不显著")
+    /// Interval does not cross zero (doc ch. 14: crossing zero is flagged
+    /// "not significant")
     pub significant: bool,
     pub note: SensNote,
 }
 
 impl Elasticity {
-    /// 能否参与重要度排序。
+    /// Whether this entry can take part in importance ranking.
     pub fn is_usable(&self) -> bool {
         self.note == SensNote::Ok
     }
 }
 
-/// 全参数 × 全指标的 OAT 弹性矩阵(文档 14 章输出形式)。
-/// `delta` 为相对步长:探针 p₀ ± δ·p₀。
+/// OAT elasticity matrix over all parameters × all metrics (the doc ch. 14
+/// output form). `delta` is the relative step: probes at p₀ ± δ·p₀.
 pub fn oat_elasticity(
     spec: &SweepSpec,
     base: &SimConfig,
@@ -94,7 +106,8 @@ pub fn oat_elasticity(
 ) -> Vec<Elasticity> {
     let mut out = Vec::new();
     for (i, p) in spec.parameters.iter().enumerate() {
-        // 非数值扫轴进不到这里(spec::validate 只收数值路径);防御式标注
+        // Non-numeric sweep axes never reach here (spec::validate only
+        // accepts numeric paths); defensive annotation
         let p0 = match read_numeric(base, &p.path) {
             Ok(v) => v,
             Err(_) => {
@@ -127,15 +140,17 @@ pub fn oat_elasticity(
                 out.push(unusable(&p.path, key, SensNote::MissingMetric));
                 continue;
             };
-            // Y₀ 取基线点指标的线性插值(格点恰在基线上时即该点均值)
+            // Y₀ is the linear interpolation of the metric at the baseline
+            // point (the point mean itself when a grid value lands exactly
+            // on the baseline)
             let y0 = sm.mean + (sp.mean - sm.mean) * (p0 - gm) / span;
             if y0.abs() < 1e-12 {
                 out.push(unusable(&p.path, key, SensNote::ZeroBaseline));
                 continue;
             }
             let e = (sp.mean - sm.mean) / (2.0 * delta_eff * y0);
-            // 区间差保守传播:ΔY ∈ [yp.lo − ym.hi, yp.hi − ym.lo];
-            // 除以负 Y0 上下界翻转,统一重排
+            // Conservative interval propagation: ΔY ∈ [yp.lo − ym.hi, yp.hi − ym.lo];
+            // dividing by a negative Y0 flips the bounds — reorder uniformly
             let d_lo = (sp.ci95_lo - sm.ci95_hi) / (2.0 * delta_eff * y0);
             let d_hi = (sp.ci95_hi - sm.ci95_lo) / (2.0 * delta_eff * y0);
             let (e_lo, e_hi) = if d_lo <= d_hi {
@@ -177,12 +192,14 @@ fn unusable(param: &str, metric: MetricKey, note: SensNote) -> Elasticity {
     }
 }
 
-/// 相等判定带容差:网格生成(min + k·step)与配置读数的浮点路径不同。
+/// Equality with tolerance: grid generation (min + k·step) and config reads
+/// take different floating-point paths.
 pub(crate) fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
 }
 
-/// 第 axis 个参数轴上,"其他参数都在基线值上"的候选轴值(升序,去重)。
+/// Candidate axis values on parameter axis `axis` where "all other
+/// parameters sit at baseline" (ascending, deduplicated).
 pub(crate) fn baseline_slice(
     spec: &SweepSpec,
     base: &SimConfig,
@@ -214,9 +231,11 @@ pub(crate) fn baseline_slice(
     pts
 }
 
-/// 基线两侧最近包夹格点:下侧取离 p₀(1−δ) 最近、上侧取离 p₀(1+δ) 最近的
-/// 严格小于 / 大于 p₀ 的点。网格支持 δ 时就是探针;不支持时退化为相邻格点
-/// (步长如实重报)。
+/// Nearest bracketing grid points around the baseline: below, the strictly
+/// smaller point closest to p₀(1−δ); above, the strictly larger point
+/// closest to p₀(1+δ). When the grid supports δ these are the probes;
+/// otherwise it degrades to adjacent grid points (with the effective step
+/// re-reported honestly).
 fn bracket(slice: &[f64], p0: f64, delta: f64) -> Option<(f64, f64)> {
     let tm = p0 * (1.0 - delta);
     let tp = p0 * (1.0 + delta);
@@ -235,9 +254,11 @@ fn bracket(slice: &[f64], p0: f64, delta: f64) -> Option<(f64, f64)> {
     Some((gm, gp))
 }
 
-/// 切片上轴值等于 v 的候选的指标统计。
-/// `base` 提供非轴维的基线向量;只有该向量(非轴维全部≈基线)上的候选
-/// 才能命中(I-007:防 OAT 在多维 Grid 下取到非基线切片)。
+/// Metric stats of the candidate whose axis value equals v on the slice.
+/// `base` supplies the baseline vector for the non-axis dimensions; only
+/// candidates on that vector (all non-axis dims ≈ baseline) can match
+/// (I-007: prevents OAT from reading a non-baseline slice under multi-dim
+/// Grid).
 pub(crate) fn stat_at<'a>(
     spec: &SweepSpec,
     base: &SimConfig,
@@ -253,7 +274,7 @@ pub(crate) fn stat_at<'a>(
         .map(|p| read_numeric(base, &p.path).ok())
         .collect();
     let r = results.iter().find(|r| {
-        // 非轴维必须≈基线(与 baseline_slice 同一条纪律)
+        // Non-axis dims must be ≈ baseline (same discipline as baseline_slice)
         for (j, pj) in spec.parameters.iter().enumerate() {
             if j == axis {
                 continue;
@@ -263,7 +284,7 @@ pub(crate) fn stat_at<'a>(
                 _ => return false,
             }
         }
-        // 轴维匹配目标值
+        // Axis dim must match the target value
         r.values.get(path).is_some_and(|x| approx(*x, v))
     })?;
     r.metric_stats
@@ -321,8 +342,9 @@ mod tests {
             .unwrap()
     }
 
-    /// 线性指标 Y = 2p 的弹性闭式解:E = 1。
-    /// 基线 100,δ=5%:探针 95/105 → 两侧最近格点 90/110,δ_eff = 20/200 = 0.1。
+    /// Closed form for a linear metric Y = 2p: E = 1.
+    /// Baseline 100, δ=5%: probes 95/105 → nearest grid points 90/110,
+    /// δ_eff = 20/200 = 0.1.
     #[test]
     fn elasticity_linear_metric_closed_form() {
         let spec = spec_1d();
@@ -342,7 +364,7 @@ mod tests {
         assert!(e.is_usable());
     }
 
-    /// 区间跨零 → 不显著(文档 14 章)。
+    /// Interval crossing zero → not significant (doc ch. 14).
     #[test]
     fn elasticity_interval_crosses_zero() {
         let spec = spec_1d();
@@ -356,13 +378,13 @@ mod tests {
         assert!(e.e_lo <= 0.0 && 0.0 <= e.e_hi);
     }
 
-    /// 基线在网格下边缘:无下侧格点 → NoBracket。
+    /// Baseline at the grid's lower edge: no lower grid point → NoBracket.
     #[test]
     fn elasticity_edge_not_bracketed() {
         let mut spec = spec_1d();
         spec.parameters[0].min = 100.0;
         spec.parameters[0].max = 120.0;
-        let base = SimConfig::default(); // attack 100 = 网格最小点
+        let base = SimConfig::default(); // attack 100 = grid minimum
         let results: Vec<CandidateResult> = [100.0, 110.0, 120.0]
             .iter()
             .map(|p| result(&[("model.warrior.attack", *p)], 2.0 * p, 1e-3))
@@ -372,7 +394,8 @@ mod tests {
         assert!(!e.is_usable());
     }
 
-    /// 双维网格但另一维没有基线值:切片为空 → NotIsolated。
+    /// Two-dim grid but the other dim lacks the baseline value: empty slice
+    /// → NotIsolated.
     #[test]
     fn elasticity_other_dim_off_baseline_not_separable() {
         let mut spec = spec_1d();
@@ -382,7 +405,7 @@ mod tests {
             max: 70.0,
             step: 10.0,
         });
-        let base = SimConfig::default(); // defense = 80,网格只到 70
+        let base = SimConfig::default(); // defense = 80, grid only reaches 70
         let mut results = Vec::new();
         for a in [90.0, 100.0, 110.0] {
             for d in [50.0, 60.0, 70.0] {
@@ -397,7 +420,8 @@ mod tests {
         assert_eq!(e.note, SensNote::NotIsolated);
     }
 
-    /// 另一维恰在基线上:切片可分,弹性照常算出。
+    /// Other dim exactly at baseline: slice separable, elasticity computed
+    /// as usual.
     #[test]
     fn elasticity_other_dim_at_baseline_separable() {
         let mut spec = spec_1d();
@@ -407,7 +431,7 @@ mod tests {
             max: 90.0,
             step: 10.0,
         });
-        let base = SimConfig::default(); // defense = 80 是网格点
+        let base = SimConfig::default(); // defense = 80 is a grid point
         let mut results = Vec::new();
         for a in [90.0, 100.0, 110.0] {
             for d in [80.0, 90.0] {
@@ -423,11 +447,14 @@ mod tests {
         assert!((e.e - 1.0).abs() < 1e-9);
     }
 
-    /// I-007 回归:基线不是网格端点(defense=85,网格 {80,90})时,
-    /// 旧 stat_at 只按轴值 find,会命中第一个 defense 值候选的 attack=90
-    /// (无论 defense 是否≈基线)——在多维 Grid 下读到非基线切片。
-    /// 新口径校验非轴维≈基线:候选集里没有 d≈85 的,必须返回 None,
-    /// 不得静默取到 d=80 或 d=90 的非基线候选。
+    /// I-007 regression: when the baseline is not a grid endpoint
+    /// (defense=85, grid {80,90}), the old stat_at found only by axis value
+    /// and could hit attack=90 from the first candidate carrying any
+    /// defense value (regardless of whether defense ≈ baseline) — reading a
+    /// non-baseline slice under multi-dim Grid.
+    /// The new rule validates non-axis dims ≈ baseline: no candidate with
+    /// d≈85 exists in the set, so it must return None and never silently
+    /// pick the d=80 or d=90 non-baseline candidate.
     #[test]
     fn stat_at_other_dim_baseline_not_grid_endpoint() {
         let mut spec = spec_1d();
@@ -437,7 +464,8 @@ mod tests {
             max: 90.0,
             step: 10.0,
         });
-        // 基线 defense=85(非网格值):候选 {80,90} 都≠85 → 无合法切片
+        // Baseline defense=85 (not a grid value): candidates {80,90} both
+        // ≠ 85 → no valid slice
         let mut base = SimConfig::default();
         base.warrior.defense = 85;
         let mut results = Vec::new();
@@ -452,13 +480,14 @@ mod tests {
         }
         let st = stat_at(&spec, &base, &results, 0, 90.0, MetricKey::WinRate);
         assert!(st.is_none(), "基线不在网格上,不得命中非基线候选");
-        // 基线恰在网格值(80)时,d=80 切片可命中——保证新过滤不误伤合法路径
+        // When the baseline is exactly the grid value (80), the d=80 slice
+        // can match — ensures the new filter does not break the valid path
         base.warrior.defense = 80;
         let st = stat_at(&spec, &base, &results, 0, 90.0, MetricKey::WinRate);
         assert!(st.is_some(), "基线在网格点上,d=80 切片应可命中");
     }
 
-    /// 指标基线为 0:相对弹性无定义,如实标注。
+    /// Metric baseline is 0: relative elasticity undefined, flagged honestly.
     #[test]
     fn elasticity_zero_baseline_flagged() {
         let spec = spec_1d();
@@ -471,10 +500,11 @@ mod tests {
         assert_eq!(e.note, SensNote::ZeroBaseline);
     }
 
-    /// δ 显式传入:格点恰好落在探针上时 δ_eff == δ。
+    /// δ passed explicitly: when grid points land exactly on the probes,
+    /// δ_eff == δ.
     #[test]
     fn elasticity_grid_on_probe() {
-        // p0 = 100,δ = 0.1 → 探针 90/110,正是格点
+        // p0 = 100, δ = 0.1 → probes 90/110, exactly grid points
         let spec = spec_1d();
         let base = SimConfig::default();
         let results: Vec<CandidateResult> = [90.0, 100.0, 110.0]

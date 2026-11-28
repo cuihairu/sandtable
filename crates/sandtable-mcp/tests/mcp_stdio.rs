@@ -1,6 +1,7 @@
-//! `sandtable-mcp` stdio 端到端:官方 rmcp 客户端真 spawn 本 crate 二进制,
-//! 走 initialize → list_tools → call_tool 全链路(todo 计划:核心连接的
-//! 最终证明——不经任何测试桩,同一条链路就是代理/IDE 的接入方式)。
+//! `sandtable-mcp` stdio end-to-end: the official rmcp client really spawns
+//! this crate's binary and walks the full initialize → list_tools →
+//! call_tool chain (todo plan: the final proof of the core connection — no
+//! test stubs anywhere; this same chain is how agents / IDEs integrate).
 
 use rmcp::{
     model::{CallToolRequestParams, ContentBlock},
@@ -35,10 +36,11 @@ async fn call_text(
 #[tokio::test]
 async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
     let bin = env!("CARGO_BIN_EXE_sandtable-mcp");
-    // TokioChildProcess::new 返回 Result(spawn 失败可报),先 ? 取传输
+    // TokioChildProcess::new returns a Result (spawn failures are
+    // reportable); take the transport with ? first
     let client = ().serve(TokioChildProcess::new(Command::new(bin))?).await?;
 
-    // 1) list_tools:五枚工具齐
+    // 1) list_tools: all five tools present
     let tools = client.list_all_tools().await?;
     let names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
     for expected in [
@@ -51,7 +53,8 @@ async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
         assert!(names.iter().any(|n| n == expected), "tools = {names:?}");
     }
 
-    // 2) validate:非法配置走 tool-level error,内核消息原文透传
+    // 2) validate: illegal config goes through tool-level error, kernel
+    // message passes through verbatim
     let (is_err, text) = call_text(
         &client,
         "sandtable_validate",
@@ -61,7 +64,8 @@ async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
     assert!(is_err, "population=0 应报错:{text}");
     assert!(text.starts_with("配置错误"), "{text}");
 
-    // 3) run:真跑 4 个 replicate,results 与 CLI report 同构
+    // 3) run: really runs 4 replicates; results isomorphic with the CLI
+    // report
     let (is_err, text) = call_text(
         &client,
         "sandtable_run",
@@ -74,7 +78,8 @@ async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
     assert_eq!(results.len(), 4);
     assert!(run["days_csv"].as_str().unwrap().contains(','));
 
-    // 4) analyze daily_aggregate:把 run 的 results 喂回去,内核 CI 聚合
+    // 4) analyze daily_aggregate: feed run's results back in, kernel CI
+    // aggregation
     let (is_err, text) = call_text(
         &client,
         "sandtable_analyze",
@@ -86,7 +91,8 @@ async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
     assert_eq!(agg["replicates"], 4);
     assert!(!agg["day_stats"].as_array().unwrap().is_empty());
 
-    // 5) analyze kpi_summary:可用指标出统计,缺席指标带内核原因
+    // 5) analyze kpi_summary: available metrics get statistics, unavailable
+    // ones carry the kernel's reason
     let (is_err, text) = call_text(
         &client,
         "sandtable_analyze",
@@ -103,14 +109,16 @@ async fn mcp_stdio_end_to_end_kernel_tools() -> anyhow::Result<()> {
         .unwrap();
     assert!(win["mean"].is_number(), "{win}");
 
-    // 6) plan_sweep:网格 3 候选 × 2 replicate 真跑,带判定
+    // 6) plan_sweep: grid of 3 candidates × 2 replicates really runs, with
+    // verdicts
     let (is_err, text) = call_text(&client, "sandtable_plan_sweep", json!({ "yaml": EXP })).await;
     assert!(!is_err, "{text}");
     let sweep: Value = serde_json::from_str(&text)?;
     assert_eq!(sweep["sims"], 6);
     assert_eq!(sweep["results"].as_array().unwrap().len(), 3);
 
-    // 7) calibrate:官方客户端完整链路 + 本地 fixture 数据只读聚合。
+    // 7) calibrate: full chain via the official client + read-only
+    // aggregation of local fixture data.
     let dir = std::env::temp_dir().join(format!(
         "st-mcp-e2e-{}-{}",
         std::process::id(),

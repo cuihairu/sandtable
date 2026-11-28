@@ -1,4 +1,5 @@
-//! 相近路径建议:编辑距离 ≤ 3 的候选,按距离升序取至多 3 条。
+//! Near-path suggestions: candidates with edit distance ≤ 3, at most 3,
+//! ascending by distance.
 use super::spec::all;
 pub fn suggestions(path: &str) -> Vec<&'static str> {
     let mut cands: Vec<(usize, &'static str)> = all()

@@ -1,13 +1,15 @@
-//! 数值读写镜像:read_numeric / apply_numeric 逐路径互为镜像(镜像测试锁定),
-//! 附 read_u64_raw / key_str / unknown 辅助。
+//! Numeric read/write mirror: read_numeric / apply_numeric mirror each
+//! other path by path (locked by the mirror test), plus the read_u64_raw /
+//! key_str / unknown helpers.
 use crate::config::SimConfig;
 use crate::Error;
 use serde_yaml_ng::Value;
 
 use super::suggest::suggestions;
 
-/// 读数值参数(弹性 / 推荐要取基线值;与 [`apply_numeric`] 逐路径互为镜像,
-/// 镜像测试锁定)。
+/// Read a numeric parameter (elasticity / recommendation fetch baseline
+/// values; mirrors [`apply_numeric`] path by path, locked by the mirror
+/// test).
 pub fn read_numeric(cfg: &SimConfig, path: &str) -> Result<f64, Error> {
     match path {
         "scenario.population" => Ok(cfg.players as f64),
@@ -62,8 +64,10 @@ pub fn read_numeric(cfg: &SimConfig, path: &str) -> Result<f64, Error> {
         "model.churn.p_base" => Ok(cfg.churn.p_base),
         "model.churn.p_stall" => Ok(cfg.churn.p_stall),
         "model.churn.stall_days" => Ok(cfg.churn.stall_days as f64),
-        // 掉落数值通道(docs/loot-settlement-design.md):结算已接入,
-        // 未配置时缺省 1.0(与 gacha 同口径——写不写都不改变未配置语义)
+        // Loot numeric channel (docs/loot-settlement-design.md): settlement
+        // is wired in; when unconfigured the default is 1.0 (same
+        // convention as gacha — writing or not does not change the
+        // unconfigured semantics)
         "model.loot.rate_mult" => Ok(cfg.loot.as_ref().map(|l| l.rate_mult).unwrap_or(1.0)),
         "model.gacha.base_rate" => Ok(cfg.gacha.as_ref().map(|g| g.base_rate).unwrap_or(0.02)),
         "model.gacha.pity_hard" => Ok(cfg.gacha.as_ref().map(|g| g.pity_hard).unwrap_or(0) as f64),
@@ -81,7 +85,7 @@ pub fn read_numeric(cfg: &SimConfig, path: &str) -> Result<f64, Error> {
             .as_ref()
             .map(|g| g.featured_guarantee)
             .unwrap_or(0) as f64),
-        // 非数值槽:与 apply_numeric 同口径
+        // non-numeric slots: same convention as apply_numeric
         "scenario.duration"
         | "model.formulas.xp_needed"
         | "model.dungeon.tier_table"
@@ -95,8 +99,9 @@ pub fn read_numeric(cfg: &SimConfig, path: &str) -> Result<f64, Error> {
     }
 }
 
-/// 数值寻址:sweep / override 把一个扫描值写入指定注册表路径。
-/// 非数值槽(时长、公式表达式)与未知路径报配置错误。
+/// Numeric addressing: sweep / override writes a sweep value into a given
+/// registry path. Non-numeric slots (durations, formula expressions) and
+/// unknown paths raise a config error.
 pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), Error> {
     let unsigned = |v: f64, ty: &str| -> Result<f64, Error> {
         if v < 0.0 {
@@ -109,11 +114,15 @@ pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), 
             Ok(v)
         }
     };
-    // u64 槽位安全整数门(WB-03.08):f64 在 2^53 之外整数值会静默舍入,
-    // seed / 保底抽数是确定性语义,错 1 就是另一个实验——明确拒绝不静默。
+    // Safe-integer gate for u64 slots (WB-03.08): f64 silently rounds
+    // integer values beyond 2^53, and seed / pity pull counts carry
+    // deterministic semantics — off by 1 is a different experiment — so
+    // reject explicitly instead of silently rounding.
     let exact_u64 = |v: f64, ty: &str| -> Result<f64, Error> {
-        // 不复用 unsigned:u64 槽(seed/保底抽数)合法值域到 2^53−1,
-        // u32 上界只属于 u32 槽,先经 unsigned 会把大 seed 误报成 u32 超限。
+        // Does not reuse unsigned: u64 slots (seed / pity pull counts) have
+        // a legal range up to 2^53−1; the u32 cap belongs to u32 slots only,
+        // and going through unsigned first would misreport a large seed as
+        // exceeding the u32 limit.
         if v < 0.0 {
             Err(Error::Config(format!("{path}: {ty} 不能为负(得到 {v})")))
         } else if v > 9_007_199_254_740_991.0 {
@@ -124,9 +133,12 @@ pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), 
             Ok(v)
         }
     };
-    // F64 槽门(与 validate 的「非负有限」一致):pity_soft_step 是概率增量
-    // f64,合法值域为非负有限数——不得套 u32 上界门(u32 上界只属于 u32 槽),
-    // 否则同一参数经 YAML 直配与 apply_numeric 两条入口行为不一致。
+    // F64 slot gate (matching validate's "finite and non-negative"):
+    // pity_soft_step is a probability-increment f64 whose legal range is
+    // finite non-negative — it must not go through the u32 cap gate (the
+    // u32 cap belongs to u32 slots only), otherwise the same parameter
+    // behaves differently through the two entries of direct YAML config
+    // and apply_numeric.
     let finite_nonneg = |v: f64, ty: &str| -> Result<f64, Error> {
         if !v.is_finite() || v < 0.0 {
             Err(Error::Config(format!(
@@ -136,8 +148,10 @@ pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), 
             Ok(v)
         }
     };
-    // 只拒绝非有限(NaN/Inf):cohort_weights 是人群配比,validate 允许单项为负
-    // (只要求每项有限且总和 > 0),故不套非负门,只挡会污染仿真的 NaN/Inf。
+    // Rejects non-finite only (NaN/Inf): cohort_weights are population mix
+    // ratios; validate allows individual entries to be negative (it only
+    // requires each entry finite and the sum > 0), so no non-negative gate
+    // here — only block the NaN/Inf that would pollute the simulation.
     let finite_only = |v: f64, ty: &str| -> Result<f64, Error> {
         if !v.is_finite() {
             Err(Error::Config(format!(
@@ -304,8 +318,10 @@ pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), 
                 .get_or_insert_with(crate::config::GachaConfig::default)
                 .featured_guarantee = exact_u64(value, "featured_guarantee")?.round() as u64;
         }
-        // 非数值槽:不可数值扫描(时长是字符串,公式是表达式,逐层表是数组,
-        // 伤害口径是枚举开关,掉落结构面是字符串/映射)
+        // non-numeric slots: not numerically sweepable (durations are
+        // strings, formulas are expressions, the tier table is an array, the
+        // damage convention is an enum switch, and the loot structural face
+        // is strings/maps)
         "scenario.duration"
         | "model.formulas.xp_needed"
         | "model.dungeon.tier_table"
@@ -322,9 +338,11 @@ pub fn apply_numeric(cfg: &mut SimConfig, path: &str, value: f64) -> Result<(), 
     Ok(())
 }
 
-/// 读 u64 槽位的原始整数值(WB-03.08 无损通道):u64 经 [`read_numeric`]
-/// 的 f64 会在 2^53 之外静默舍入,seed / 保底抽数要原始通道;桥接层对
-/// 超出 JS 安全整数的值以十进制字符串无损表达。非 u64 路径返回 None。
+/// Read the raw integer value of a u64 slot (WB-03.08 lossless channel):
+/// as an f64 through [`read_numeric`], a u64 silently rounds beyond 2^53,
+/// so seed / pity pull counts need the raw channel; the bridge layer
+/// expresses values beyond the JS safe-integer range losslessly as decimal
+/// strings. Non-u64 paths return None.
 pub fn read_u64_raw(cfg: &SimConfig, path: &str) -> Option<u64> {
     match path {
         "scenario.seed" => Some(cfg.base_seed),

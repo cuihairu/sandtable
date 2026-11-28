@@ -1,17 +1,20 @@
-//! 逐日跨 replicate 聚合:同一数值字段的样本统计 + 逐日序列输出(P2 内核面)。
+//! Daily cross-replicate aggregation: sample statistics over the same
+//! numeric field + per-day series output (P2 kernel surface).
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use super::stats::t_critical_975;
 
-/// 逐日聚合的 CI 口径(P2):mean ± t(0.975, n−1) · sd / √n;
-/// df > 30 复用实验层的正态近似 1.96。
+/// CI convention for daily aggregation (P2): mean ± t(0.975, n−1) · sd / √n;
+/// df > 30 reuses the experiment layer's normal approximation 1.96.
 pub const DAILY_CI_METHOD: &str = "mean ± t(0.975,n-1)*sample_sd/sqrt(n); df>30 uses 1.96";
-/// 逐日聚合的样本标准差口径:分母 n−1(贝塞尔校正),不是总体 sd 的 n。
+/// Sample-sd convention for daily aggregation: denominator n−1 (Bessel
+/// correction), not the population-sd n.
 pub const DAILY_SD_METHOD: &str = "sample_sd: sqrt(sum((x-mean)^2)/(n-1))";
 
-/// 同一数值字段跨 replicate 的样本统计。`Option` 字段只装真实观测;
-/// 无定义 / 无观测时整键省略,禁 0 填空。
+/// Sample statistics of one numeric field across replicates. `Option`
+/// fields hold only real observations; when undefined / unobserved the
+/// whole key is omitted — missing is never filled with 0.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AggregateMetricStats {
     pub n: usize,
@@ -23,7 +26,7 @@ pub struct AggregateMetricStats {
     pub max: f64,
 }
 
-/// 一个公共日跨 replicate 的逐字段聚合。
+/// Per-field aggregation of one common day across replicates.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DailyAggregatedDay {
     pub day: u32,
@@ -49,7 +52,8 @@ pub struct DailyAggregatedDay {
     pub sink_ratio: Option<AggregateMetricStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gold_supply: Option<AggregateMetricStats>,
-    /// 第 1 天无 G(d−1),inflation 无定义,整键缺席。
+    /// Day 1 has no G(d−1): inflation is undefined and the whole key is
+    /// absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inflation: Option<AggregateMetricStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,10 +68,13 @@ pub struct DailyAggregatedDay {
     pub upgrades: Option<AggregateMetricStats>,
 }
 
-/// 同一候选的多份已跑 `RunMetrics` 的逐日跨 replicate 聚合输出(P2 内核面)。
+/// Daily cross-replicate aggregation output of the multiple finished
+/// `RunMetrics` of one candidate (P2 kernel surface).
 ///
-/// 置信带只跨 replicate 计算:输入 <2 份即显式拒绝,禁止给单次 `days.csv`
-/// 套置信带。天数不一致时只保留公共日集合并把裁掉的天数原样报出。
+/// Confidence bands are computed across replicates only: fewer than 2
+/// inputs is an explicit rejection — a single run's days.csv must never be
+/// dressed in a confidence band. When days differ, only the common-day set
+/// is kept and the trimmed days are reported as-is.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DailyAggregation {
     pub replicates: usize,
@@ -77,7 +84,8 @@ pub struct DailyAggregation {
     pub ci_method: &'static str,
     pub sd_method: &'static str,
     pub day_stats: Vec<DailyAggregatedDay>,
-    /// RunMetrics 层的可选指标跨 replicate 统计;整组均为 None 时不输出该键。
+    /// Cross-replicate statistics of RunMetrics-level optional metrics; the
+    /// key is omitted when the whole group is None.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retention_d1: Option<AggregateMetricStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,15 +137,18 @@ fn optional_metric_stats(values: &[Option<f64>]) -> Option<AggregateMetricStats>
         .flatten()
 }
 
-/// 逐日跨 replicate 聚合(P2 第一步的内核契约)。
+/// Daily cross-replicate aggregation (kernel contract of P2 step 1).
 ///
-/// `metrics` 必须是同一候选的多份已跑结果;replicates <2 返回可读错误,
-/// 单次运行的逐日序列不得由这里产生 CI。各 replicate 的日集取交集,
-/// 交外天数写入 `trimmed_days` 与 `trim_warning`,不静默对齐或补齐。
-/// DayStat 的数值字段逐字段输出 n / mean / 样本 sd / CI₉₅ / min / max;
-/// inflation 第 1 天无定义,该日字段缺席。
-/// retention / gacha / loot 等 RunMetrics 可选指标只聚合真实 Some 值,
-/// 全部缺失时整键缺席,不用 0 填空。
+/// `metrics` must be the multiple finished results of the same candidate;
+/// replicates <2 returns a readable error — a single run's daily series
+/// must never get a CI from here. Each replicate's day sets are
+/// intersected; days outside the intersection go into `trimmed_days` and
+/// `trim_warning`, never silently aligned or padded. DayStat numeric
+/// fields are output per field as n / mean / sample sd / CI₉₅ / min / max;
+/// inflation is undefined on day 1, so that day's field is absent.
+/// RunMetrics optional metrics such as retention / gacha / loot aggregate
+/// only real Some values; when all are missing the whole key is absent —
+/// missing is never filled with 0.
 pub fn daily_aggregate_metrics(
     metrics: &[crate::metrics::RunMetrics],
 ) -> crate::Result<DailyAggregation> {

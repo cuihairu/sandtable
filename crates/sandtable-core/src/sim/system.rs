@@ -1,5 +1,6 @@
-//! 内置系统实现(文档 05 章):日初 / 玩家日 / 抽卡 / 日结四个系统,
-//! 以及调度面注册构造 [`build_systems`](run_impl 与 system_registry 共用)。
+//! Built-in system implementations (doc ch. 05): four systems — day-open /
+//! player-day / gacha / day-close — plus the schedule-registration constructor
+//! [`build_systems`] (shared by run_impl and system_registry).
 use crate::config::{Cohort, SimConfig};
 use crate::kernel::System;
 use crate::metrics::{cohort_slice, SNAPSHOT_DAYS};
@@ -12,7 +13,8 @@ use crate::world::World;
 
 use super::event::SimEvent;
 
-/// 调度面注册(run_impl 与 [`system_registry`] 共用同一构造,快照不可能与实况漂移)。
+/// Schedule registration (run_impl and [`system_registry`] share this one
+/// constructor, so the snapshot can never drift from the live path).
 pub(super) fn build_systems<'a>(
     cfg: &'a SimConfig,
     seed: u64,
@@ -37,7 +39,8 @@ pub(super) fn build_systems<'a>(
     ]
 }
 
-/// 日初系统:记录期初存活数,供日结的 churn_rate 分母使用。
+/// Day-open system: records the alive-at-start count, used as the churn_rate
+/// denominator at day close.
 struct DayOpenSystem;
 
 impl System<World, SimEvent> for DayOpenSystem {
@@ -58,13 +61,15 @@ impl System<World, SimEvent> for DayOpenSystem {
     }
 }
 
-/// 玩家日系统:一个玩家一天的全部行为(会话 → 动作 → 战斗 → 成长 → 流失)。
+/// Player-day system: all of one player's behavior for one day
+/// (sessions → actions → battles → growth → churn).
 struct PlayerDaySystem<'a> {
     cfg: &'a SimConfig,
     seed: u64,
     xp_formula: &'a crate::formula::Formula,
-    /// 掉落结算(docs/loot-settlement-design.md):on_victory 指名表的
-    /// 加载期编译产物;validate 已保证该表存在且可编译,此处不再容错
+    /// Loot settlement (docs/loot-settlement-design.md): the load-time
+    /// compiled product of the table named by on_victory; validate already
+    /// guarantees the table exists and compiles, so no error handling here
     loot_table: Option<crate::rng::WeightedTable>,
 }
 
@@ -89,7 +94,8 @@ impl System<World, SimEvent> for PlayerDaySystem<'_> {
         let mut rng = DayRng::new(self.seed, actor.id, day);
         let sessions = behavior::n_sessions(&mut rng, actor.cohort, cfg);
         if sessions == 0 {
-            // 当日不活跃:不计留存,不推进停滞计数(连续"活跃日"无增长才停滞)
+            // Inactive day: no retention credit, idle streak does not advance
+            // (stall requires consecutive "active days" without growth)
             actor.active = false;
             return;
         }
@@ -113,11 +119,13 @@ impl System<World, SimEvent> for PlayerDaySystem<'_> {
                     agg.record_upgrade(cost);
                 }
                 Action::Training => {
-                    // 练级产出面(阻力 #4):金币经验入账、升级推进,不进战斗统计
+                    // Training income surface (friction #4): gold/xp credited,
+                    // level-ups advanced; not counted in battle statistics
                     if let Some(t) = cfg.training {
-                        // 产出乘鲸鱼倍率可超 i64(两个因子各自 ≤ MAX_ECONOMY_VALUE
-                        // 但乘积 1e30):饱和运算兜底,调试 / 发布构建都不 panic
-                        // 不回绕(ST-AUD-15)
+                        // Output × whale multiplier can exceed i64 (each factor ≤
+                        // MAX_ECONOMY_VALUE but the product reaches 1e30):
+                        // saturating arithmetic as the backstop — no panic in
+                        // debug / release, no wraparound (ST-AUD-15)
                         let gold_gain = t.gold.saturating_mul(mult);
                         let xp_gain = t.xp.saturating_mul(mult);
                         actor.gold = actor.gold.saturating_add(gold_gain);
@@ -144,21 +152,26 @@ impl System<World, SimEvent> for PlayerDaySystem<'_> {
                     );
                     battle_index += 1;
                     if out.win {
-                        // 战斗产出 × 鲸鱼倍率同上:saturating(ST-AUD-15 实测
-                        // debug 构建在 1e15 × 1e15 处 panic)
+                        // Battle output × whale multiplier, same as above:
+                        // saturating (ST-AUD-15 measured debug builds panic at
+                        // 1e15 × 1e15)
                         let mut gold_gain = out.gold.saturating_mul(mult);
                         let mut xp_gain = out.xp.saturating_mul(mult);
-                        // 掉落结算(docs/loot-settlement-design.md):胜利时从绑定
-                        // 的表抽一次——独立键维度 Purpose::Loot,不扰动战斗流;
-                        // 数额乘 rate_mult 四舍五入,金币随战斗金币同口径乘鲸鱼
-                        // 倍率,经验走 gain_xp 级联
+                        // Loot settlement (docs/loot-settlement-design.md): on
+                        // victory, draw once from the bound table — a separate
+                        // key dimension Purpose::Loot that does not disturb the
+                        // battle stream; amounts × rate_mult rounded, gold uses
+                        // the same convention as battle gold (× whale
+                        // multiplier), xp goes through the gain_xp cascade
                         if let (Some(wt), Some(loot)) = (&self.loot_table, &cfg.loot) {
                             let idx = rng.weighted(crate::rng::Purpose::Loot, wt);
                             if let Some(name) = wt.names().get(idx) {
                                 if let Some(r) = loot.rewards.get(name) {
-                                    // rate_mult 只有「有限正数」门没有上界:乘积
-                                    // 可为 inf(NaN → as i64 = 0,inf → 饱和转
-                                    // i64::MAX),再 saturating_mul 兜底(ST-AUD-15)
+                                    // rate_mult has only a "finite positive" gate,
+                                    // no upper bound: the product can be inf
+                                    // (NaN → as i64 = 0, inf → saturating cast
+                                    // to i64::MAX), then saturating_mul
+                                    // backstops (ST-AUD-15)
                                     let g = ((r.gold as f64) * loot.rate_mult).round() as i64;
                                     let x = ((r.xp as f64) * loot.rate_mult).round() as i64;
                                     let g = g.saturating_mul(mult);
@@ -184,14 +197,14 @@ impl System<World, SimEvent> for PlayerDaySystem<'_> {
         }
         actor.recompute_power();
 
-        // 停滞计数:活跃日无战力增长 +1,有增长清零
+        // Idle streak: +1 on an active day with no power growth, cleared on growth
         if actor.power > power_before {
             actor.idle_streak = 0;
         } else {
             actor.idle_streak += 1;
         }
 
-        // 流失判定:每日一次伯努利,停滞抬升概率
+        // Churn verdict: one Bernoulli draw per day, stall raises the probability
         let p_churn = churn::churn_probability(actor.idle_streak, &cfg.churn);
         if rng.chance(Purpose::Churn, p_churn) {
             actor.churned = true;
@@ -200,11 +213,13 @@ impl System<World, SimEvent> for PlayerDaySystem<'_> {
     }
 }
 
-/// 抽卡会话系统(文档 24 章 R2,2026-11-01 升级定轨层):每个玩家一次
-/// "抽到所定目标"会话(`pull_until_featured`)——逐抽消耗 Purpose::Gacha
-/// 直到 5★ 命中,再消耗 Purpose::GachaFeatured 判定是否为所定目标;
-/// 连续非目标达 featured_guarantee 后下一次 5★ 必为目标,可能多次 5★。
-/// 命中数按会话前后 gacha_hits 差值计入 E[T] 分母。
+/// Gacha session system (doc ch. 24 R2, featured layer added 2026-11-01): one
+/// "pull until featured target" session per player (`pull_until_featured`) —
+/// each pull consumes Purpose::Gacha until a 5★ hits, then Purpose::GachaFeatured
+/// decides whether it is the featured target; after featured_guarantee
+/// consecutive off-target results the next 5★ is guaranteed to be the target,
+/// possibly taking several 5★s. Hit counts enter the E[T] denominator via the
+/// gacha_hits difference across the session.
 struct GachaRollSystem<'a> {
     cfg: &'a SimConfig,
     seed: u64,
@@ -224,15 +239,17 @@ impl System<World, SimEvent> for GachaRollSystem<'_> {
             unreachable!("subscribed 已过滤非 GachaRoll 事件")
         };
         let Some(gc) = self.cfg.gacha.as_ref() else {
-            return; // 未配置抽卡不会调度本事件,防御性跳过
+            return; // gacha not configured — this event is never scheduled; defensive skip
         };
         let seed = self.seed;
         let actor = &mut world.actors[actor_id as usize];
         let mut rng = DayRng::new(seed, actor_id, 0);
         let hits_before = actor.gacha_hits;
-        // validate 已保证 base_rate 下限/保底,正常配置不会触达 MAX_GACHA_PULLS;
-        // 若配置异常(防御纵深)仍触达,按会话超限记为该玩家本次未命中,
-        // 不中断整次仿真(与「配置错误静默丢弃」相反:这是运行时不可能路径)。
+        // validate already guarantees a base_rate floor / pity, so normal configs
+        // never reach MAX_GACHA_PULLS; if an anomalous config (defense in depth)
+        // still reaches it, record the session as capped and a miss for this player
+        // without aborting the whole run (the opposite of "silently swallowing config
+        // errors": this is an impossible-at-runtime path).
         match gacha::pull_until_featured(&mut rng, actor, gc) {
             Ok(pulls) => {
                 world
@@ -240,7 +257,8 @@ impl System<World, SimEvent> for GachaRollSystem<'_> {
                     .record_gacha(pulls, actor.gacha_hits - hits_before);
             }
             Err(e) => {
-                // 防御:记录一次超限并终止该玩家会话,避免单玩家拖垮全局。
+                // Defense: record one capped session and end this player's session,
+                // so a single player cannot drag down the whole run.
                 world.agg.record_gacha(
                     crate::config::MAX_GACHA_PULLS,
                     actor.gacha_hits - hits_before,
@@ -251,7 +269,8 @@ impl System<World, SimEvent> for GachaRollSystem<'_> {
     }
 }
 
-/// 日结系统:存续玩家的存量 G(d)、Power 观测、快照日分布、期末分群切片。
+/// Day-close system: surviving players' stock G(d), Power observations,
+/// snapshot-day distribution, and end-of-run cohort slices.
 struct DayCloseSystem<'a> {
     cfg: &'a SimConfig,
 }
@@ -278,7 +297,8 @@ impl System<World, SimEvent> for DayCloseSystem<'_> {
             if a.churned {
                 continue;
             }
-            // 金币存量逐玩家可达 i64::MAX(产出饱和,ST-AUD-15),合计再饱和
+            // Per-player gold stock can reach i64::MAX (saturating output,
+            // ST-AUD-15); saturate the sum too
             supply = supply.saturating_add(a.gold);
             agg.observe_power(a.power);
             if is_snapshot {

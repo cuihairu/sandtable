@@ -1,21 +1,30 @@
-//! Python 绑定(scripts/scripting-design.md 阶段 1:方案 B 扩展模块)。
+//! Python bindings (scripts/scripting-design.md phase 1: option B extension
+//! module).
 //!
-//! 纪律:**不放仿真逻辑**——只转发 sandtable-core(load → validate → run /
-//! sweep / recommend / params 只读),与 CLI、wasm 绑定同一内核的第三份薄转发;
-//! 等价性由 py_parity 测试锁死(同配置同 seed,results 与 CLI report.json
-//! 逐值一致,pytest `tests/`)。本 crate 不链 sandtable-wasm(wasm-bindgen
-//! 不进 native crate),core 依赖树零改动,wasm32 门不受影响。
+//! Discipline: **no simulation logic lives here** — pure forwarding to
+//! sandtable-core (load → validate → run / sweep / recommend / params
+//! read-only), the third thin forwarder over the same kernel as the CLI and
+//! wasm bindings; equivalence is locked by the py_parity tests (same config
+//! same seed, results equal to the CLI report.json value by value, pytest
+//! `tests/`). This crate does not link sandtable-wasm (wasm-bindgen stays
+//! out of native crates), the core dependency tree is unchanged, and the
+//! wasm32 gate is unaffected.
 //!
-//! 原生形态,无 Web 端的 64 replicates / 200 预算门(设计文档 §4:Python
-//! 出现在实验粒度,单次调用可承载真实实验);扫描一次全量调用(候选顺序
-//! 执行,同 CLI 语义),更大实验引导走 CLI(rayon 并行)。
+//! Native form: none of the web-side 64-replicates / 200 budget gates apply
+//! (design doc §4: Python appears at experiment granularity, a single call
+//! may carry a real experiment); sweep is one full call (candidates run
+//! sequentially, same semantics as the CLI), and bigger experiments are
+//! steered to the CLI (rayon parallelism).
 //!
-//! 对设计文档 §6 草图的偏离(轮记录 2026-10-11):`days` 以 `days_csv`
-//! 字符串交付(与 CLI 逐字节同源),Arrow 零拷贝留阶段 2。
+//! Deviation from the design doc §6 sketch (round record 2026-10-11): `days`
+//! is delivered as a `days_csv` string (byte-identical source as the CLI);
+//! Arrow zero-copy is deferred to phase 2.
 //!
-//! 阶段 3(2026-10-11)读态日钩子:`run_with_day_hook` / `run_str_with_day_hook`
-//! 每日回调一次 Python callable,批量交接逐玩家平行数组,只读不改结果,
-//! 实测依据 scripts/scripting-perf-report.md(事件级回调仍红线)。
+//! Phase 3 (2026-10-11) read-only day hooks: `run_with_day_hook` /
+//! `run_str_with_day_hook` call a Python callable once per day, handing over
+//! per-player parallel arrays in bulk, read-only and result-preserving,
+//! measured per scripts/scripting-perf-report.md (event-level callbacks
+//! remain a hard line).
 
 use pyo3::conversion::IntoPyObjectExt;
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -25,14 +34,16 @@ use pyo3::types::{PyAny, PyBool, PyDict, PyList, PyString};
 use sandtable_core as core;
 use serde_json::{json, Value};
 
-/// Python 扫描的仿真预算(ST-AUD-17/19 / I-017/I-019,与 CLI 同一口径,文档
-/// 12 章):桌面 / 实验粒度,规模门由加载器统一把关;此处收紧单候选驻留内存
-/// (R × days)与总工作量(候选 × R × players × days)。原生路径此前无任何
-/// 预算门(仅靠 core 候选 / replicates 上限),大 R × 大 days 会 OOM。
+/// Python sweep simulation budget (ST-AUD-17/19 / I-017/I-019, same terms
+/// as the CLI, doc ch. 12): desktop / experiment granularity, with scale
+/// gates handled uniformly by the loader; here we tighten per-candidate
+/// resident memory (R × days) and total work (candidates × R × players ×
+/// days). The native path previously had no budget gate at all (only the
+/// core candidate / replicates caps), and a large R × large days would OOM.
 pub const MAX_PY_REPLICATE_DAYS: u64 = 2_000_000;
 pub const MAX_PY_SIM_WORK: u64 = 1_000_000_000;
 
-// —— 内部装载(load → validate,与 wasm 绑定同构)——
+// —— Internal loading (load → validate, isomorphic with the wasm binding) ——
 
 fn load_config(yaml: &str) -> Result<core::config::SimConfig, String> {
     let cfg = core::scenario::load_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -40,12 +51,15 @@ fn load_config(yaml: &str) -> Result<core::config::SimConfig, String> {
     Ok(cfg)
 }
 
-// —— native 层(纯函数,返回 serde_json::Value;pyfunction 薄封装见下)——
+// —— native layer (pure functions returning serde_json::Value; thin
+// pyfunction wrappers below) ——
 
-/// 运行仿真(native 纯函数):R 个 replicate 的 [`core::metrics::RunMetrics`]
-/// 序列化数组,与 CLI `simulate` report.json 的 `results` 逐字段同构
-/// (同 seed 同配置时逐值相等,py_parity 锁死)。另附 `days_csv`(replicate 1
-/// 的按天 CSV,与 CLI `simulate --out` 写盘产物逐字节一致,文档 09 章契约)。
+/// Run a simulation (native pure function): the serialized array of R
+/// replicates' [`core::metrics::RunMetrics`], field-for-field isomorphic
+/// with the CLI `simulate` report.json `results` (equal value by value for
+/// the same seed and config, locked by py_parity). Also carries `days_csv`
+/// (replicate 1's daily CSV, byte-identical to the CLI `simulate --out`
+/// on-disk artifact, doc ch. 09 contract).
 fn run_simulation_native(yaml: &str, replicates: u32) -> Result<Value, String> {
     if replicates == 0 {
         return Err("参数错误: replicates 至少为 1".into());
@@ -64,10 +78,12 @@ fn run_simulation_native(yaml: &str, replicates: u32) -> Result<Value, String> {
     }))
 }
 
-/// Python 侧日钩子:把 [`core::sim::DayHook`] 桥到 Python callable。
-/// 批量交接通道 = 逐玩家平行数组(每日一次),成本见
-/// scripts/scripting-perf-report.md(5 列 × 30 天 ≈ 20% 基线,原型定位)。
-/// 首次回调异常存入 `error` 后跳过后续回调,run 结束上报——不在 GIL 内 panic。
+/// The Python-side day hook: bridges [`core::sim::DayHook`] to a Python
+/// callable. The bulk handover channel = per-player parallel arrays (once
+/// per day); cost per scripts/scripting-perf-report.md (5 columns × 30 days
+/// ≈ 20% of baseline, prototype positioning). The first callback exception
+/// is stored in `error`, subsequent callbacks are skipped, and it is
+/// reported when run ends — never panicking inside the GIL.
 struct PyDayHook {
     callback: Py<PyAny>,
     replicate: u32,
@@ -79,15 +95,17 @@ impl core::sim::DayHook for PyDayHook {
         if self.error.is_some() {
             return;
         }
-        // 先取态(批量数组),再一次性过 GIL 交接
+        // Snapshot state first (bulk arrays), then cross the GIL once
         let mut cohort = Vec::with_capacity(world.actors.len());
         let mut level = Vec::with_capacity(world.actors.len());
         let mut power = Vec::with_capacity(world.actors.len());
         let mut gold = Vec::with_capacity(world.actors.len());
         let mut churned = Vec::with_capacity(world.actors.len());
         for a in &world.actors {
-            // I-029 · unwrap 换钩子错误上报:索引异常不 panic(panic 跨 FFI
-            // 边界直接 abort 宿主进程),存 error 由 run 结束统一上报
+            // I-029 · unwrap replaced with hook error reporting: an index
+            // anomaly must not panic (a panic across the FFI boundary
+            // aborts the host process outright); store in error and report
+            // uniformly when run ends
             let idx = match u32::try_from(a.cohort.index()) {
                 Ok(i) => i,
                 Err(e) => {
@@ -120,8 +138,10 @@ impl core::sim::DayHook for PyDayHook {
     }
 }
 
-/// 带日钩子的运行(native 纯函数):形状与 [`run_simulation_native`] 同构
-/// (逐 replicate 依次带钩子跑,顺序语义同扫描);任一日钩子回调异常即整次报错。
+/// Run with a day hook (native pure function): same shape as
+/// [`run_simulation_native`] (each replicate runs with the hook in turn,
+/// sequential semantics like the sweep); any day-hook callback exception
+/// fails the whole call.
 fn run_with_day_hook_native(
     yaml: &str,
     replicates: u32,
@@ -155,11 +175,13 @@ fn run_with_day_hook_native(
     }))
 }
 
-/// 全量扫描(native 纯函数):实验 YAML → plan → 顺序跑全部候选(同 CLI
-/// 语义;失败候选 config_error 照常上报不静默)。返回 wasm `sweep_plan`
-/// 的字段 + `results`(每候选 [`core::sweep::CandidateResult`],含逐指标
-/// mean±CI 与判定)。`replicates_override` > 0 时覆盖 sweep.replicates
-/// (粗筛语义,同 CLI `sweep --replicates`)。
+/// Full sweep (native pure function): experiment YAML → plan → run all
+/// candidates sequentially (same semantics as the CLI; failed candidates
+/// report config_error as usual, never silently). Returns the wasm
+/// `sweep_plan` fields + `results` (a [`core::sweep::CandidateResult`] per
+/// candidate, with per-metric mean±CI and verdicts). A
+/// `replicates_override` > 0 overrides sweep.replicates (coarse-screen
+/// semantics, same as the CLI `sweep --replicates`).
 fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, String> {
     let (cfg, mut spec) =
         core::scenario::load_experiment_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -167,9 +189,11 @@ fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, Strin
         spec.replicates = replicates_override;
         spec.validate().map_err(|e| format!("配置错误: {e}"))?;
     }
-    // ST-AUD-17/19 / I-017/I-019:预算账在 `plan()` **之前**先算(候选计数纯
-    // 计算不物化),统一 sim_work 口径收紧驻留内存(R × days)与总工作量
-    // (候选 × R × players × days);规模门由加载器统一把关。
+    // ST-AUD-17/19 / I-017/I-019: the budget account is computed **before**
+    // `plan()` (candidate counting is pure calculation, nothing materialized),
+    // tightening resident memory (R × days) and total work (candidates × R ×
+    // players × days) under the unified sim_work contract; scale gates are
+    // handled uniformly by the loader.
     let count = spec
         .candidate_count()
         .map_err(|e| format!("配置错误: {e}"))?;
@@ -207,9 +231,11 @@ fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, Strin
     }))
 }
 
-/// 推荐(native 纯函数):敏感性矩阵(OAT 弹性,文档 14 章)+ 单轴推荐
-/// 区间(文档 15 章)——只从已有候选结果计算,零额外仿真,与 CLI
-/// `recommend` 同源。MVP 红线:仅单参数轴。
+/// Recommendation (native pure function): the sensitivity matrix (OAT
+/// elasticity, doc ch. 14) + the single-axis recommended interval (doc
+/// ch. 15) — computed only from existing candidate results, zero extra
+/// simulations, same source as the CLI `recommend`. MVP hard line: a single
+/// parameter axis only.
 fn sweep_recommend_native(yaml: &str, results: &Value) -> Result<Value, String> {
     let (cfg, spec) =
         core::scenario::load_experiment_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -227,11 +253,13 @@ fn sweep_recommend_native(yaml: &str, results: &Value) -> Result<Value, String> 
     Ok(json!({ "elasticities": elasticities, "recommendation": recommendation }))
 }
 
-// —— serde_json::Value ↔ Python 对象(手写递归,零额外依赖)——
+// —— serde_json::Value ↔ Python objects (hand-written recursion, zero
+// extra dependencies) ——
 //
-// 不引 pyo3/serde feature:转换面就这一对函数,自己写语义更可控
-// (u64/i64 → int,f64 → float,Null → None;反向拒绝非字符串键与
-// NaN/Inf,JSON 不支持)。
+// The pyo3/serde feature is not pulled in: the conversion surface is just
+// this one pair of functions, and writing it ourselves keeps the semantics
+// under control (u64/i64 → int, f64 → float, Null → None; the reverse
+// rejects non-string keys and NaN/Inf, which JSON does not support).
 
 fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
     Ok(match v {
@@ -243,8 +271,10 @@ fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
             } else if let Some(u) = n.as_u64() {
                 u.into_py_any(py)?.into_bound(py)
             } else {
-                // I-029 · expect 换错误返回:serde_json Number 理论上必为
-                // i64/u64/f64 之一,失配报 ValueError 不爆进程
+                // I-029 · expect replaced with an error return: a
+                // serde_json Number is in theory always one of i64/u64/f64;
+                // on mismatch report ValueError instead of blowing up the
+                // process
                 n.as_f64()
                     .ok_or_else(|| PyValueError::new_err("JSON 数值无法表示为 f64"))?
                     .into_py_any(py)?
@@ -269,10 +299,13 @@ fn value_to_py<'py>(py: Python<'py>, v: &Value) -> PyResult<Bound<'py, PyAny>> {
     })
 }
 
-/// 递归深度上限(I-029):与 serde_json 缺省递归限制同口径(128)——转换
-/// 结果终要过 JSON 边界进内核,超限嵌套本就过不去;同时也是循环引用
-/// (`l = [l]`)的终止条件,无界递归会栈溢出直接 abort 宿主进程,
-/// 连 Python 异常都来不及抛。
+/// Recursion depth cap (I-029): the same terms as serde_json's default
+/// recursion limit (128) — the conversion result must eventually cross the
+/// JSON boundary into the kernel, so over-deep nesting could not get
+/// through anyway; it is also the termination condition for cyclic
+/// references (`l = [l]`), since unbounded recursion would stack-overflow
+/// and abort the host process outright, without even time to raise a
+/// Python exception.
 const MAX_PY_DEPTH: usize = 128;
 
 fn py_to_value(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
@@ -288,14 +321,16 @@ fn py_to_value_depth(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     if obj.is_none() {
         return Ok(Value::Null);
     }
-    // bool 先于整数判:PyBool 不是 int 的子类不可放行,0/1 不得被吞成 false/true
+    // bool checked before integers: PyBool is not an int subclass and must
+    // not pass through; 0/1 must not be swallowed into false/true
     if obj.cast::<PyBool>().is_ok() {
         return Ok(Value::Bool(obj.extract::<bool>()?));
     }
     if let Ok(i) = obj.extract::<i64>() {
         return Ok(Value::from(i));
     }
-    // u64 在 i64 之后单独判:超出 i64 的整数 Python 是任意精度,落到 f64 会有损
+    // u64 checked separately after i64: Python integers beyond i64 are
+    // arbitrary precision; falling to f64 would be lossy
     if let Ok(u) = obj.extract::<u64>() {
         return Ok(Value::from(u));
     }
@@ -333,11 +368,13 @@ fn py_to_value_depth(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Value> {
     )))
 }
 
-// —— 已校验配置(pyclass):load 一次,run 复用 ——
+// —— Validated config (pyclass): load once, reuse across runs ——
 
-/// 已校验配置。字段只读:`yaml`(原文,run 复用)、`config_hash`、
-/// `players`、`days`。run 仍走 load → validate 同一纯函数路径(重解析
-/// 开销 µs–ms 级,相对仿真可忽略),保证与 `run_str` 语义零分叉。
+/// Validated config. Fields are read-only: `yaml` (original text, reused
+/// by run), `config_hash`, `players`, `days`. run still goes through the
+/// same load → validate pure-function path (re-parsing costs µs–ms,
+/// negligible against simulation), keeping semantics identical to
+/// `run_str`.
 #[pyclass]
 struct Config {
     #[pyo3(get)]
@@ -360,9 +397,11 @@ fn make_config(yaml: &str) -> Result<Config, String> {
     })
 }
 
-// —— pyfunction 薄封装(配置错误 / 参数错误 → ValueError,同 CLI 退出码 2 语义)——
+// —— Thin pyfunction wrappers (config errors / param errors → ValueError,
+// same semantics as CLI exit code 2) ——
 
-/// 装载并校验配置文件 → [`Config`](`load` 的文件版;非法配置抛 ValueError)。
+/// Read and validate a config file → [`Config`] (file version of `load`;
+/// invalid config raises ValueError).
 #[pyfunction]
 fn load(path: &str) -> PyResult<Config> {
     let yaml = std::fs::read_to_string(path)
@@ -370,14 +409,15 @@ fn load(path: &str) -> PyResult<Config> {
     make_config(&yaml).map_err(PyValueError::new_err)
 }
 
-/// 装载并校验 YAML 文本 → [`Config`](`load` 的文本版,core `load_str` 同名)。
+/// Read and validate YAML text → [`Config`] (text version of `load`, same
+/// name as core `load_str`).
 #[pyfunction]
 fn load_str(yaml: &str) -> PyResult<Config> {
     make_config(yaml).map_err(PyValueError::new_err)
 }
 
-/// 运行仿真 → dict `{meta, config_hash, days_csv, results}`。
-/// `replicates` 缺省 1(同 CLI `simulate --replicates` 默认)。
+/// Run a simulation → dict `{meta, config_hash, days_csv, results}`.
+/// `replicates` defaults to 1 (same as CLI `simulate --replicates`).
 #[pyfunction]
 #[pyo3(signature = (cfg, replicates = 1))]
 fn run<'py>(
@@ -390,7 +430,8 @@ fn run<'py>(
     value_to_py(py, &v)
 }
 
-/// 运行仿真(YAML 文本入口)→ dict,形状同 [`run`];`replicates` 缺省 1。
+/// Run a simulation (YAML text entry) → dict, same shape as [`run`];
+/// `replicates` defaults to 1.
 #[pyfunction]
 #[pyo3(signature = (yaml, replicates = 1))]
 fn run_str<'py>(py: Python<'py>, yaml: &str, replicates: u32) -> PyResult<Bound<'py, PyAny>> {
@@ -398,9 +439,10 @@ fn run_str<'py>(py: Python<'py>, yaml: &str, replicates: u32) -> PyResult<Bound<
     value_to_py(py, &v)
 }
 
-/// 运行仿真并逐日回调日钩子 → dict,形状与 [`run`] 同构。`day_callback`
-/// 收 payload dict:{replicate, day, cohort_names, cohort, level, power,
-/// gold, churned}(后五者为逐玩家平行数组);只读语义,不改仿真结果。
+/// Run a simulation calling the day hook back each day → dict, same shape
+/// as [`run`]. `day_callback` receives a payload dict: {replicate, day,
+/// cohort_names, cohort, level, power, gold, churned} (the last five are
+/// per-player parallel arrays); read-only semantics, result unchanged.
 #[pyfunction]
 #[pyo3(signature = (cfg, day_callback, replicates = 1))]
 fn run_with_day_hook<'py>(
@@ -415,7 +457,8 @@ fn run_with_day_hook<'py>(
     value_to_py(py, &v)
 }
 
-/// 日钩子运行的 YAML 文本入口,形状同 [`run_str_with_day_hook`] 语义。
+/// YAML text entry for running with the day hook, same semantics as
+/// [`run_str_with_day_hook`].
 #[pyfunction]
 #[pyo3(signature = (yaml, day_callback, replicates = 1))]
 fn run_str_with_day_hook<'py>(
@@ -429,9 +472,9 @@ fn run_str_with_day_hook<'py>(
     value_to_py(py, &v)
 }
 
-/// 全量扫描实验文件 → dict `{config_hash, players, days, base_seed,
-/// replicates, mode, axes, candidates, targets, sims, results}`。
-/// `replicates=0` 表示不覆盖(用 YAML 里的 sweep.replicates)。
+/// Sweep the experiment file in full → dict `{config_hash, players, days,
+/// base_seed, replicates, mode, axes, candidates, targets, sims, results}`.
+/// `replicates=0` means no override (use sweep.replicates from the YAML).
 #[pyfunction]
 #[pyo3(signature = (path, replicates = 0))]
 fn sweep<'py>(py: Python<'py>, path: &str, replicates: u32) -> PyResult<Bound<'py, PyAny>> {
@@ -441,9 +484,10 @@ fn sweep<'py>(py: Python<'py>, path: &str, replicates: u32) -> PyResult<Bound<'p
     value_to_py(py, &v)
 }
 
-/// 平衡推荐(文档 14/15 章):敏感性矩阵 + 单轴推荐区间,只从已有候选
-/// 结果计算 → dict `{elasticities, recommendation}`。`results` 传
-/// [`sweep`] 返回的 `results` 列表;MVP 红线仅单参数轴。
+/// Balance recommendation (doc ch. 14/15): sensitivity matrix + single-axis
+/// recommended interval, computed only from existing candidate results →
+/// dict `{elasticities, recommendation}`. `results` is the `results` list
+/// returned by [`sweep`]; MVP hard line is a single parameter axis.
 #[pyfunction]
 fn recommend<'py>(
     py: Python<'py>,
@@ -456,8 +500,9 @@ fn recommend<'py>(
     value_to_py(py, &v)
 }
 
-/// 参数注册表只读导出(同 CLI `params` 的静态面)→ list[dict]
-/// `{path, kind, default, desc}`。只读:写回走 CLI `params import`。
+/// Read-only export of the parameter registry (the static face of CLI
+/// `params`) → list[dict] `{path, kind, default, desc}`. Read-only:
+/// write-back goes through CLI `params import`.
 #[pyfunction]
 fn params(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
     let list = PyList::empty(py);
@@ -472,8 +517,9 @@ fn params(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
     Ok(list)
 }
 
-/// Python 模块 `sandtable_sim`(包名待核:PyPI 'sandtable' 已被占用,
-/// docs 17;发布前按该章纪律核查候选名)。
+/// Python module `sandtable_sim` (package name pending verification: PyPI
+/// 'sandtable' is taken, docs 17; check candidate names against that
+/// chapter's discipline before release).
 #[pymodule]
 fn sandtable_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load, m)?)?;
@@ -557,13 +603,16 @@ mod tests {
             .iter()
             .all(|r| r["status"] == "ok"));
 
-        // ST-AUD-01:R=1 单点无法给置信区间,覆盖到 1 必须拒绝(全入口 R≥2)。
+        // ST-AUD-01: R=1 is a single point, no confidence interval possible;
+        // overriding to 1 must be refused (all entries R≥2).
         let e = sweep_run_native(EXP_YAML, 1).unwrap_err();
         assert!(e.contains("replicates 必须 ≥ 2"), "{e}");
 
-        // 配置错误候选照常上报,不静默丢弃(文档 12 章):轴取注册表路径但候选
-        // 值非法(population=0 触发 validate 失败)→ 候选项级 config_error;
-        // 未知路径则像 CLI 一样在 plan 期整批拦截,不进扫描
+        // Config-error candidates are reported as usual, not silently
+        // dropped (doc ch. 12): an axis from a registry path with an
+        // invalid candidate value (population=0 fails validate) →
+        // candidate-level config_error; an unknown path is rejected in
+        // bulk at plan time like the CLI, never entering the sweep
         let bad_yaml = EXP_YAML.replace(
             "model.warrior.attack: {min: 90, max: 110, step: 10}",
             "scenario.population: {min: 0, max: 60, step: 30}",
@@ -574,7 +623,8 @@ mod tests {
             .unwrap()
             .iter()
             .map(|r| {
-                // status 两种形态:ok 为字符串,配置错误为对象(带 config_error 键)
+                // status has two shapes: ok is a string, config error is an
+                // object (carrying the config_error key)
                 if r["status"].is_string() {
                     r["status"].as_str().unwrap()
                 } else {
@@ -630,41 +680,43 @@ mod tests {
     fn converter_rejects_invalid_input() {
         Python::initialize();
         Python::attach(|py| {
-            // 非字符串键
+            // non-string key
             let dict = PyDict::new(py);
             dict.set_item(1, "x").unwrap();
             assert!(py_to_value(dict.as_any()).is_err());
-            // NaN(JSON 不支持)
+            // NaN (JSON does not support it)
             let nan = py.eval(c"float('nan')", None, None).unwrap();
             assert!(py_to_value(&nan).is_err());
-            // 任意对象
+            // arbitrary object
             let obj = py.eval(c"object()", None, None).unwrap();
             assert!(py_to_value(&obj).is_err());
         });
     }
 
-    /// I-029 · 循环引用与超深嵌套必须报 ValueError 终止,不得无界递归
-    /// 炸掉宿主进程栈(旧代码 l=[l] 直接 stack overflow abort)。
+    /// I-029 · cyclic references and over-deep nesting must raise ValueError
+    /// to terminate; unbounded recursion must not blow the host process
+    /// stack (the old code stack-overflow-aborted on l=[l]).
     #[test]
     fn converter_rejects_cycles_and_overdeep_nesting() {
         Python::initialize();
         Python::attach(|py| {
-            // 列表自引用 l = [l]
+            // list self-reference l = [l]
             let list = PyList::empty(py);
             list.append(&list).unwrap();
             let err = py_to_value(list.as_any()).unwrap_err();
             assert!(err.to_string().contains("疑似循环引用"), "{err}");
-            // 字典自引用 d["k"] = d
+            // dict self-reference d["k"] = d
             let dict = PyDict::new(py);
             dict.set_item("k", &dict).unwrap();
             assert!(py_to_value(dict.as_any()).is_err());
-            // 互引用 a = [b], b = {"x": a}
+            // mutual reference a = [b], b = {"x": a}
             let a = PyList::empty(py);
             let b = PyDict::new(py);
             b.set_item("x", &a).unwrap();
             a.append(&b).unwrap();
             assert!(py_to_value(a.as_any()).is_err());
-            // 合法深嵌套(= 上限 128 层)仍通过:终止条件是 > 上限
+            // legal deep nesting (= the cap of 128 levels) still passes: the
+            // termination condition is > the cap
             let mut cur: Bound<'_, PyAny> = PyList::empty(py).into_any();
             for _ in 0..MAX_PY_DEPTH {
                 let outer = PyList::empty(py);
@@ -712,7 +764,7 @@ mod tests {
 
             let v = run_with_day_hook_native(YAML, 2, cb.as_any()).unwrap();
 
-            // 只读:结果与不带钩子的 run 逐值一致
+            // read-only: results equal value by value to the hook-less run
             let base = run_simulation_native(YAML, 2).unwrap();
             assert_eq!(v["results"], base["results"], "日钩子不得改变结果");
 
@@ -737,7 +789,7 @@ mod tests {
                     "rep {replicate} day {day} 金币守恒对账"
                 );
             }
-            // 逐 replicate 天序 1..=days,共 replicates × days 次
+            // per-replicate day sequence 1..=days, replicates × days calls total
             let n = cfg.days as usize;
             let mut order = Vec::new();
             for payload in seen.iter() {

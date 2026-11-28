@@ -1,8 +1,10 @@
-//! 示例场景模板(`sandtable init` 的 YAML,全默认值 + 注释)。
+//! Example scenario template (the YAML of `sandtable init`, all defaults +
+//! comments).
 
 use crate::config::SimConfig;
 
-/// 示例场景(`sandtable init` 的模板):全部默认值 + 注释,可直接编辑后运行。
+/// Example scenario (the `sandtable init` template): all defaults +
+/// comments, editable then runnable as-is.
 pub fn example_yaml() -> String {
     let d = SimConfig::default();
     let b = |c: crate::config::Cohort| d.behavior.for_cohort(c);

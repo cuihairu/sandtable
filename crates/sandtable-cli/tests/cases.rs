@@ -1,5 +1,6 @@
-//! examples/ 案例冒烟(docs 21 章):宝可梦外部配置可校验、可仿真、
-//! 分群进度有梯度(whale > core > casual)。防止案例随模型演进悄悄退化。
+//! examples/ case smoke (doc ch. 21): the pokemon external config validates,
+//! simulates, and shows a cohort progression gradient (whale > core >
+//! casual). Guards against cases silently degrading as the model evolves.
 
 use std::process::Command;
 
@@ -29,8 +30,10 @@ fn pokemon_case_validate_simulate_and_tiers() {
             .unwrap()
             .as_nanos()
     ));
-    // 30 天口径(docs 21 基线):练级环落地后,短窗口的等级梯度会被
-    // 行为带份额扰动(casual 练级带份额最高,10 天内反而领先)。
+    // 30-day horizon (doc ch. 21 baseline): once the leveling loop landed,
+    // short windows had the level gradient perturbed by behavior-band share
+    // (casual holds the largest grind-band share and actually led within
+    // 10 days).
     let out = bin(&[
         "simulate",
         yaml,
@@ -77,13 +80,16 @@ fn pokemon_case_validate_simulate_and_tiers() {
     assert!(casual > 1.0, "casual 不该全员卡 1 级:{casual}");
 }
 
-/// 平衡水平回归(docs/方向项定义草案.md §1,巡检代决方案 B):
-/// 黄金快照锁「内核行为变」,本测试锁「案例平衡水平变」——案例数值被改时,
-/// KPI 绝对水平的漂移不再只靠人工 review 兜底。
+/// Balance-level regression (the "Direction draft" at the docs root, §1;
+/// patrol deputy-decision plan B): the golden snapshot locks "kernel behavior
+/// changes"; this test locks "case balance-level changes" — when case numbers
+/// are edited, drift in absolute KPI levels no longer relies on manual review
+/// alone.
 ///
-/// 锚定 200 玩家 × 30 天 × 1 replicate(配置 seed,确定性)的实测值,
-/// 容差 ±10%(决策点 2)。**改案例数值 = 有意变更**:须同步更新本表锚值,
-/// 并在评审里看到 KPI 位移。
+/// Anchored to measured values at 200 players × 30 days × 1 replicate
+/// (seeded config, deterministic), tolerance ±10% (decision point 2).
+/// **Editing case numbers = an intentional change**: the anchor table here
+/// must be updated in sync, and the KPI shift shown in review.
 #[test]
 fn pokemon_case_kpi_levels_within_band() {
     let yaml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pokemon.yaml");
@@ -127,8 +133,9 @@ fn pokemon_case_kpi_levels_within_band() {
         );
     };
 
-    // 锚值(2026-10-15 实测,与 docs 21 基线口径一致):
-    // churn casual 10/121=0.0826,core 5/58=0.0862,whale 2/21=0.0952,总 0.085
+    // Anchors (measured 2026-10-15, same horizon as the doc ch. 21 baseline):
+    // churn casual 10/121=0.0826, core 5/58=0.0862, whale 2/21=0.0952,
+    // total 0.085
     let cohort = |name: &str| -> serde_json::Value {
         r["cohort_stats"]
             .as_array()
@@ -153,18 +160,22 @@ fn pokemon_case_kpi_levels_within_band() {
         r["churn_rate_total"].as_f64().unwrap(),
     );
 
-    // retention_d7:docs 21 扫描硬约束线 0.9(取下限锚而非 ±10% 带——
-    // 0.985 的 ±10% 下探会越过文档健康线)
+    // retention_d7: doc ch. 21 sweep hard-constraint line 0.9 (anchor at the
+    // floor rather than a ±10% band — 0.985's ±10% dip would cross the doc's
+    // health line)
     let ret7 = r["retention_d7"].as_f64().unwrap();
     assert!(
         ret7 >= 0.9,
         "retention_d7 = {ret7} 跌破 docs 21 硬约束线 0.9(平衡面回归)"
     );
 
-    // win_rate 0.4437:聚合口径含练级期败仗,docs 21 明示不做硬约束,这里只锚水平
+    // win_rate 0.4437: the aggregate horizon includes grind-phase losses;
+    // doc ch. 21 explicitly makes no hard constraint, so only the level is
+    // anchored here
     band("win_rate", 0.4437, r["win_rate"].as_f64().unwrap());
 
-    // 成长节奏(锚 docs 21:12.7 / 14.5 / 36.7;本口径 200×1 实测 12.76/14.79/37.43)
+    // Progression pace (doc ch. 21 anchors 12.7 / 14.5 / 36.7; this horizon
+    // measured 12.76/14.79/37.43 at 200×1)
     let level = |name: &str| -> f64 { cohort(name)["mean_level"].as_f64().unwrap() };
     band("mean_level[casual]", 12.76, level("casual"));
     band("mean_level[core]", 14.79, level("core"));
@@ -173,9 +184,12 @@ fn pokemon_case_kpi_levels_within_band() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 掉落结算案例冒烟(docs 24 章 §3 交付记录):loot 配置可校验、可仿真,
-/// 结算确实在跑——KPI `loot_gold_per_player` 出现且为正,切片不超过总产出
-/// (切片 ⊆ 全额,gacha 无此约束故单独锁)。案例数值与 24 章 §3 示例逐字一致。
+/// Loot settlement case smoke (doc ch. 24 §3 delivery record): the loot
+/// config validates and simulates, settlement actually runs — the KPI
+/// `loot_gold_per_player` appears and is positive, and the slice never
+/// exceeds total output (slice ⊆ full amount; gacha has no such constraint,
+/// hence locked separately). Case numbers match the ch. 24 §3 example
+/// verbatim.
 #[test]
 fn loot_case_settlement_wired() {
     let yaml = concat!(

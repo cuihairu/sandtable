@@ -1,5 +1,6 @@
-//! 输出整形面:meta 环境 JSON、CSV 转义 / 行、候选与汇总表、Parquet 落盘。
-//! 只做结果整形,不做命令分发(文档 09 章输出契约)。
+//! Output shaping surface: meta environment JSON, CSV escaping / rows,
+//! candidate and summary tables, Parquet persistence. Shapes results only —
+//! no command dispatch (doc ch. 09 output contract).
 
 #[cfg(feature = "parquet")]
 use std::fs;
@@ -19,7 +20,8 @@ pub(crate) fn meta_json() -> serde_json::Value {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     serde_json::json!({
-        // 环境字段不参与确定性:同 seed 重跑时 results 部分逐字节一致
+        // Environment fields take no part in determinism: rerunning with the
+        // same seed keeps the results part byte-for-byte identical
         "generated_at_unix": ts,
         "git_sha": option_env!("SANDTABLE_GIT_SHA").unwrap_or("unknown"),
         "schema_version": core::SCHEMA_VERSION,
@@ -27,9 +29,12 @@ pub(crate) fn meta_json() -> serde_json::Value {
     })
 }
 
-/// CSV 字段转义(RFC 4180):含分隔符/引号/换行时整体加引号,内部引号翻倍;
-/// 公式注入防护(I-037):`=` / `@` 开头或非数值的 `+` / `-` 开头会被
-/// Excel/WPS 当公式执行,前置 `'` 中和——真数值(-1.5)不动,保下游解析。
+/// CSV field escaping (RFC 4180): quoted as a whole when containing
+/// separators/quotes/newlines, inner quotes doubled; formula injection
+/// protection (I-037): a leading `=` / `@`, or a non-numeric leading `+` /
+/// `-`, would be executed as a formula by Excel/WPS, so a `'` prefix
+/// neutralizes it — real numbers (-1.5) stay untouched, preserving
+/// downstream parsing.
 fn csv_field(s: &str) -> String {
     let head = s.chars().next();
     let formula_like = matches!(head, Some('=') | Some('@'))
@@ -46,7 +51,8 @@ fn csv_field(s: &str) -> String {
     }
 }
 
-/// 一行 CSV:字段逐个转义后以逗号连接,行尾换行。
+/// One CSV row: fields escaped one by one, joined with commas, trailing
+/// newline.
 pub(crate) fn csv_row<'a>(fields: impl IntoIterator<Item = &'a str>) -> String {
     let mut line = String::new();
     for f in fields {
@@ -66,7 +72,8 @@ fn status_str(status: &core::sweep::CandidateStatus) -> &'static str {
     }
 }
 
-/// 候选清单(文档 12 章:参数组合 + 状态;失败候选不静默丢弃)。
+/// Candidate list (doc ch. 12: parameter combos + status; failed candidates
+/// are never silently dropped).
 pub(crate) fn candidates_csv(
     parameters: &[core::sweep::ParamRange],
     results: &[core::sweep::CandidateResult],
@@ -89,8 +96,9 @@ pub(crate) fn candidates_csv(
     out
 }
 
-/// 汇总表(文档 12 章:候选 × 指标 mean ± CI + 约束判定;失败候选在
-/// error 列标注原因,指标与判定列留空)。
+/// Summary table (doc ch. 12: candidates × metric mean ± CI + constraint
+/// verdicts; failed candidates carry the reason in the error column, with
+/// metric and verdict columns left empty).
 pub(crate) fn summary_csv(
     parameters: &[core::sweep::ParamRange],
     targets: &[core::sweep::Target],
@@ -135,8 +143,10 @@ pub(crate) fn summary_csv(
                 None => row.extend(["".into(), "".into(), "".into()]),
             }
         }
-        // target_outcomes 按声明序生成,但指标不足的 target 会被跳过:
-        // 按 (指标, 区间, 类型) 消费式匹配回原位,缺口记 n/a
+        // target_outcomes are generated in declaration order, but targets
+        // lacking enough metrics are skipped: match them back to their
+        // original position consumptively by (metric, range, kind), gaps
+        // recorded as n/a
         let mut used = vec![false; r.target_outcomes.len()];
         for t in targets {
             let pos = r.target_outcomes.iter().enumerate().position(|(idx, o)| {
@@ -159,8 +169,9 @@ pub(crate) fn summary_csv(
     out
 }
 
-/// Parquet 落盘(文档 09 章:Arrow 契约的载体,feature `parquet`)。
-/// 与 days.csv 同源:取第 1 个 replicate 的三个批次。
+/// Parquet persistence (doc ch. 09: the carrier of the Arrow contract,
+/// feature `parquet`). Same source as days.csv: the first replicate's three
+/// batches.
 #[cfg(feature = "parquet")]
 pub(crate) fn write_parquet(dir: &Path, m: &core::metrics::RunMetrics) -> anyhow::Result<()> {
     use parquet::arrow::ArrowWriter;
@@ -203,7 +214,8 @@ mod tests {
         assert_eq!(csv_field("说\"话\""), "\"说\"\"话\"\"\"");
     }
 
-    /// I-037 · 公式注入防护:= / @ 前置 ' 中和;真数值不动(保下游解析)
+    /// I-037 · formula injection protection: leading = / @ neutralized with
+    /// a ' prefix; real numbers untouched (preserving downstream parsing)
     #[test]
     fn csv_field_formula_prefix_neutralized() {
         assert_eq!(csv_field("=cmd()"), "'=cmd()");
@@ -224,8 +236,9 @@ mod tests {
         }
     }
 
-    /// 汇总表列序:candidate/status/error/参数列/6 指标×3 列/t 判定列;
-    /// 失败候选标注错误,指标与判定留空。
+    /// Summary table column order: candidate/status/error/parameter
+    /// columns/6 metrics × 3 columns/t verdict columns; failed candidates
+    /// carry the error, with metric and verdict columns empty.
     #[test]
     fn summary_table_columns_and_failed_candidates() {
         let spec = SweepSpec {
@@ -277,7 +290,8 @@ mod tests {
         assert!(header.contains("win_rate_mean,win_rate_ci95_lo,win_rate_ci95_hi"));
         assert!(header.ends_with("t1_win_rate"), "{header}");
 
-        // 成功行:win_rate 是第 3 个指标 → 第 10..13 列;末列 = t1 判定
+        // Success row: win_rate is the 3rd metric → columns 10..13; last
+        // column = t1 verdict
         let cells: Vec<&str> = lines[1].split(',').collect();
         assert_eq!(cells[1], "ok");
         assert_eq!(cells[3], "90");
@@ -285,13 +299,15 @@ mod tests {
         assert_eq!(cells[10], "0.5");
         assert_eq!(*cells.last().unwrap(), "PASS", "{:?}", cells.last());
 
-        // 失败行:error 列带引号转义(消息含逗号),指标列全空
+        // Failed row: error column quote-escaped (message contains commas),
+        // metric columns all empty
         assert!(lines[2].contains("config_error"));
         assert!(lines[2].contains("\"配置无效: 命中概率必须在 [0, 1]\""));
         assert!(lines[2].ends_with("n/a"));
     }
 
-    /// target_outcomes 与 spec.targets 的消费式对位:判定缺口记 n/a。
+    /// Consumptive alignment of target_outcomes against spec.targets:
+    /// verdict gaps recorded as n/a.
     #[test]
     fn summary_table_na_for_missing_verdict() {
         let spec = SweepSpec {
@@ -322,7 +338,8 @@ mod tests {
         let r = CandidateResult {
             values: BTreeMap::new(),
             status: CandidateStatus::Ok,
-            // 只有 win_rate 有统计(d7 因天数不足无值)→ 第一个判定缺口
+            // Only win_rate has stats (d7 has no value for insufficient
+            // days) → the first verdict gap
             metric_stats: vec![(MetricKey::WinRate, stats(0.5))],
             target_outcomes: vec![TargetOutcome {
                 metric: "win_rate".into(),

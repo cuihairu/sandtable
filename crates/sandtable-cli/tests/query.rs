@@ -1,7 +1,8 @@
 #![cfg(feature = "duckdb")]
 
-//! `sandtable query` 端到端(文档 09/10 章):落盘数据集 → SQL 事后探索,
-//! 仿真路径不经过数据库。
+//! `sandtable query` end-to-end (doc ch. 09/10): persisted datasets →
+//! after-the-fact SQL exploration; the simulation path never touches a
+//! database.
 
 use std::fs;
 use std::process::Command;
@@ -96,8 +97,10 @@ fn query_unknown_view_exits_nonzero() {
     assert!(stderr.contains("视图名"), "{stderr}");
 }
 
-/// 数字开头词根同样非法(is_ident 首字符只收字母与下划线)——
-/// 与 `bad-name` 合起来盖住首字符与后续字符两个非法类。
+/// A digit-leading stem is equally invalid (is_ident only accepts letters
+/// and underscores as the first character) — together with `bad-name`, this
+/// covers both invalid classes: a bad first character and bad later
+/// characters.
 #[test]
 fn query_rejects_leading_digit_stem() {
     let dir = temp_dir("digit-stem");
@@ -120,8 +123,9 @@ fn query_rejects_leading_digit_stem() {
     );
 }
 
-/// 合法词根 + 路径含单引号(目录 `it's out`):路径进 DDL 字面量前
-/// `'`→`''` 翻倍必须兜住,否则 SQL 语法错;翻倍被移除即此测试红。
+/// A legal stem + a path containing a single quote (directory `it's out`):
+/// before the path enters the DDL literal, the `'`→`''` doubling must hold,
+/// or the SQL is a syntax error; removing the doubling turns this test red.
 #[test]
 fn query_path_with_quote_still_queries() {
     let dir = temp_dir("quoted");
@@ -146,8 +150,9 @@ fn query_path_with_quote_still_queries() {
     assert!(text.contains("15") && text.contains("1 行"), "{text}");
 }
 
-/// CSV → Parquet → SQL 全链: simulate --parquet 落盘后直接 SQL 探索
-/// (文档 09 章数据流:Simulation → 结果数据集 → DuckDB)。
+/// CSV → Parquet → SQL full chain: after simulate --parquet persists the
+/// dataset, explore it directly with SQL
+/// (doc ch. 09 data flow: Simulation → result dataset → DuckDB).
 #[cfg(feature = "parquet")]
 #[test]
 fn query_parquet_full_chain() {

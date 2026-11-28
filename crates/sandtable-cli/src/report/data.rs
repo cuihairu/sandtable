@@ -1,12 +1,13 @@
-//! 报告数据面:产物发现 / 分类装载(Sources)/ 候选统计与 days.csv 列提取。
-//! 只读解析,不渲染(渲染在 html,图表在 svg)。
+//! Report data surface: artifact discovery / classified loading (Sources) /
+//! candidate stats and days.csv column extraction. Read-only parsing, no
+//! rendering (rendering lives in html, charts in svg).
 
 use std::path::Path;
 
 use anyhow::Context;
 use serde_json::Value;
 
-/// 可识别的产物文件名(目录发现顺序)。
+/// Recognizable artifact file names (directory discovery order).
 pub(crate) const KNOWN: [&str; 5] = [
     "report.json",
     "comparison.json",
@@ -15,7 +16,8 @@ pub(crate) const KNOWN: [&str; 5] = [
     "days.csv",
 ];
 
-/// 已发现的源。JSON 按内容分类,文件名只是提示。
+/// Discovered sources. JSON is classified by content; file names are only
+/// hints.
 #[derive(Default)]
 
 pub(crate) struct Sources {
@@ -24,13 +26,14 @@ pub(crate) struct Sources {
     pub(crate) sweeps: Vec<Value>,
     pub(crate) recs: Vec<Value>,
     pub(crate) days: Vec<String>,
-    /// 页首展示的实际读取清单
+    /// The actually-read list shown at the top of the page
     pub(crate) found: Vec<String>,
 }
 
 impl Sources {
     pub(crate) fn push_json(&mut self, name: &str, v: Value) {
-        // 分类看内容,不依赖文件名(report.json 与 sweep.json 都有 results)
+        // Classification looks at content, not file names (report.json and
+        // sweep.json both have results)
         let kind = if v.get("comparison").is_some() {
             1
         } else if v.get("recommendation").is_some() || v.get("elasticities").is_some() {
@@ -68,7 +71,8 @@ pub(crate) fn load(src: &mut Sources, path: &Path) -> anyhow::Result<()> {
             serde_json::from_str(&text).with_context(|| format!("{} 解析失败", path.display()))?;
         src.push_json(&name, v);
     } else if name.ends_with(".csv") {
-        // 目前只出按天时序图(约定 days.csv);其他 CSV 不是报告源
+        // Currently only the daily time-series chart is produced (the
+        // convention days.csv); other CSVs are not report sources
         if name == "days.csv" {
             src.found.push(name);
             src.days.push(text);
@@ -77,12 +81,12 @@ pub(crate) fn load(src: &mut Sources, path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- HTML 骨架
+// ---------------------------------------------------------------- HTML skeleton
 
-/// 单条指标统计:name → (mean, ci95_lo, ci95_hi)。
+/// One metric's stats: name → (mean, ci95_lo, ci95_hi).
 pub(crate) type Stat = (String, (f64, f64, f64));
 
-/// 单条候选的指标统计(name → mean / CI)。
+/// One candidate's metric stats (name → mean / CI).
 pub(crate) fn stat_map(r: &Value) -> Vec<Stat> {
     r.get("metric_stats")
         .and_then(Value::as_array)
@@ -105,7 +109,8 @@ pub(crate) fn stat_map(r: &Value) -> Vec<Stat> {
         .unwrap_or_default()
 }
 
-/// days.csv 解析为(表头, 数值行);行长度不齐或解析失败的行丢弃。
+/// Parse days.csv into (header, numeric rows); rows with ragged lengths or
+/// parse failures are dropped.
 pub(crate) fn days_frame(csv: &str) -> Option<(Vec<&str>, Vec<Vec<f64>>)> {
     let mut lines = csv.lines();
     let header = lines.next()?;
@@ -124,7 +129,7 @@ pub(crate) fn days_frame(csv: &str) -> Option<(Vec<&str>, Vec<Vec<f64>>)> {
     (!rows.is_empty()).then_some((cols, rows))
 }
 
-/// 按列名取数值列。
+/// Take a numeric column by name.
 pub(crate) fn days_col(cols: &[&str], rows: &[Vec<f64>], name: &str) -> Option<Vec<f64>> {
     let i = cols.iter().position(|c| *c == name)?;
     Some(rows.iter().map(|r| r[i]).collect())

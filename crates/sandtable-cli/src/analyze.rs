@@ -1,20 +1,30 @@
-//! 分析脚本执行面(todo「数据分析面」step ②,2026-10-27)。
+//! Analysis script execution surface (todo "data analysis surface" step ②,
+//! 2026-10-27).
 //!
-//! 口径(scripts/scripting-design.md §5,安全权威):CPython 无真沙箱,
-//! 安全只能靠**进程隔离与执行策略**,不靠语言层。本子命令是 §5 表
-//! 「本地作者跑自己写的脚本(可信默认)」的显式执行面,三条策略:
-//! - 执行前打印脚本路径与内容哈希(SHA-256),留执行留痕;
-//! - `--data` 申明的数据路径按只读输入对待:执行前后各做一次内容清单,
-//!   结束后不一致即失败退出——只读是「检测 + 失败」口径(本机无特权做
-//!   真只读挂载,不冒充语言级防写);
-//! - 超时(缺省 600s)杀整个进程树(退出码 124,同 GNU timeout 惯例),
-//!   不留孤儿进程。平台差异:unix 走独立进程组 + killpg;windows 走
-//!   Job Object(kill-on-close),TerminateJobObject 覆盖全部后代——
-//!   TerminateProcess 只杀直接子进程,python 再派生的孙进程会漏杀。
+//! Contract (scripts/scripting-design.md §5, the security authority):
+//! CPython has no true sandbox, so safety rests on **process isolation and
+//! execution policy**, not the language layer. This subcommand is the
+//! explicit execution surface for the §5 table row "local author running
+//! their own scripts (trusted default)", with three policies:
+//! - Print the script path and content hash (SHA-256) before execution,
+//!   leaving an execution audit trail;
+//! - Data paths declared via `--data` are treated as read-only inputs: a
+//!   content manifest is taken before and after execution, and any mismatch
+//!   at the end fails the run — read-only means "detect + fail" (this host
+//!   has no privilege for a real read-only mount; we do not impersonate
+//!   language-level write protection);
+//! - On timeout (default 600s) the whole process tree is killed (exit code
+//!   124, the GNU timeout convention), leaving no orphans. Platform
+//!   differences: unix uses a separate process group + killpg; windows uses
+//!   a Job Object (kill-on-close) where TerminateJobObject covers all
+//!   descendants — TerminateProcess only kills the direct child, and
+//!   grandchild processes spawned by python would leak.
 //!
-//! 红线(§5):本项目不做「运行他人脚本」的托管服务;服务端/多租户场景
-//! 用户自建容器隔离。脚本解释器是外部进程(缺省 python3),CLI 二进制
-//! 不内嵌 CPython(§2 方案 C 已否决)。
+//! Hard line (§5): this project does not run a hosted "run other people's
+//! scripts" service; server / multi-tenant scenarios require the user to
+//! set up their own container isolation. The script interpreter is an
+//! external process (default python3); the CLI binary does not embed
+//! CPython (§2 option C rejected).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,11 +35,13 @@ use anyhow::{bail, Context};
 
 use crate::project::sha256_hex;
 
-/// 超时退出码(GNU timeout 惯例)。
+/// Timeout exit code (GNU timeout convention).
 pub const EXIT_TIMEOUT: i32 = 124;
 
-/// 递归收集数据路径的内容清单:绝对路径 → SHA-256。
-/// 只收常规文件;符号链接一律跳过(链接目标可能越出申明路径,不追)。
+/// Recursively collect a content manifest of the data paths: absolute path
+/// → SHA-256. Only regular files are collected; symbolic links are always
+/// skipped (the link target may reach outside the declared paths; not
+/// followed).
 fn collect_manifest(data: &[PathBuf]) -> anyhow::Result<BTreeMap<PathBuf, String>> {
     let mut manifest = BTreeMap::new();
     for root in data {
@@ -57,7 +69,8 @@ fn collect_one(path: &Path, manifest: &mut BTreeMap<PathBuf, String>) -> anyhow:
         .with_context(|| format!("遍历 {} 失败", path.display()))?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
-        // 符号链接跳过:目标可能在申明路径之外,不追、不哈希
+        // Skip symbolic links: the target may lie outside the declared
+        // paths; not followed, not hashed
         if e.file_type()
             .with_context(|| format!("读取 {} 类型失败", e.path().display()))?
             .is_symlink()
@@ -78,8 +91,9 @@ fn find_python() -> anyhow::Result<PathBuf> {
     bail!("未找到 python3 / python 解释器,请用 --python 指定")
 }
 
-/// 进程树载体(I-028):unix = 独立进程组;windows = Job Object,
-/// 句柄随载体存活,超时终止时一并关闭(kill-on-close 兜底)。
+/// Process-tree carrier (I-028): unix = separate process group; windows =
+/// Job Object whose handle lives with the carrier and is closed on timeout
+/// termination (kill-on-close backstop).
 struct GroupChild {
     child: std::process::Child,
     #[cfg(windows)]
@@ -99,7 +113,8 @@ impl GroupChild {
 #[cfg(unix)]
 fn spawn_in_group(command: &mut Command) -> std::io::Result<GroupChild> {
     use std::os::unix::process::CommandExt;
-    // 独立进程组:超时 kill 整组,不留 python 子进程孤儿
+    // Separate process group: a timeout kills the whole group, leaving no
+    // orphaned python children
     command.process_group(0);
     Ok(GroupChild {
         child: command.spawn()?,
@@ -123,9 +138,10 @@ fn spawn_in_group(command: &mut Command) -> std::io::Result<GroupChild> {
         let _ = child.kill();
         return Err(std::io::Error::last_os_error());
     }
-    // kill-on-close:进程/句柄任一异常退出都兜底整树终止
-    // (windows-sys 结构体只有 Clone/Copy,零值构造走 mem::zeroed;字段全为
-    // 整数/指针,零初始化合法)
+    // kill-on-close: any abnormal exit of the process or handle backstops
+    // with whole-tree termination (the windows-sys struct is Clone/Copy
+    // only, so zero-value construction goes through mem::zeroed; all fields
+    // are integers/pointers, so zero initialization is valid)
     let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
     info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     let ok = unsafe {
@@ -148,7 +164,8 @@ fn spawn_in_group(command: &mut Command) -> std::io::Result<GroupChild> {
 
 #[cfg(unix)]
 fn kill_group(g: &mut GroupChild) {
-    // 负 pid = 杀整个进程组;SIGKILL 不依赖进程配合
+    // Negative pid = kill the whole process group; SIGKILL needs no process
+    // cooperation
     unsafe {
         libc::kill(-(g.child.id() as i32), libc::SIGKILL);
     }
@@ -157,8 +174,9 @@ fn kill_group(g: &mut GroupChild) {
 
 #[cfg(windows)]
 fn kill_group(g: &mut GroupChild) {
-    // Job 终止覆盖全部后代:直接 child 可能已退出而孙进程仍在跑,
-    // TerminateProcess(child.kill)只杀前者,杀不干净
+    // Job termination covers all descendants: the direct child may already
+    // have exited while grandchildren still run; TerminateProcess
+    // (child.kill) only kills the former and leaves stragglers
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
     unsafe {
@@ -168,7 +186,8 @@ fn kill_group(g: &mut GroupChild) {
     let _ = g.child.kill();
 }
 
-/// 执行分析脚本,返回子进程退出码(超时返回 [`EXIT_TIMEOUT`])。
+/// Execute the analysis script, returning the child's exit code (timeout
+/// returns [`EXIT_TIMEOUT`]).
 pub fn run(
     script: &Path,
     data: &[PathBuf],
@@ -181,7 +200,8 @@ pub fn run(
     }
     let bytes = std::fs::read(script).with_context(|| format!("读 {} 失败", script.display()))?;
 
-    // 执行策略头(§5 规则②):路径 + 内容哈希先落 stdout,再动手
+    // Execution policy header (§5 rule ②): path + content hash hit stdout
+    // before anything is touched
     println!("分析脚本: {}", script.display());
     println!("内容哈希(SHA-256): {}", sha256_hex(&bytes));
     for p in data {
@@ -202,7 +222,8 @@ pub fn run(
     cmd.arg(script).args(script_args);
     cmd.env("SANDTABLE_ANALYZE_SCRIPT", script);
     if !data.is_empty() {
-        // join_paths 按平台分隔符拼接并转义,脚本侧用对应 API 拆分
+        // join_paths joins and escapes with the platform separator; the
+        // script side splits with the matching API
         cmd.env("SANDTABLE_ANALYZE_DATA", std::env::join_paths(data)?);
     }
     cmd.env("SANDTABLE_ANALYZE_TIMEOUT", timeout_secs.to_string());
@@ -229,7 +250,8 @@ pub fn run(
         }
     };
 
-    // 只读口径:执行后清单必须与执行前逐文件一致(内容/新增/删除)
+    // Read-only contract: the post-execution manifest must match the
+    // pre-execution one file by file (content / additions / deletions)
     let after = collect_manifest(data)?;
     if before != after {
         let mut diffs: Vec<String> = Vec::new();

@@ -1,18 +1,23 @@
-//! 执行循环(文档 05 章分层时间模型的宏观层):以"天"为粒度的离散事件推进,
-//! 由通用内核([`crate::kernel`] 的 Clock / EventQueue / System)驱动。
+//! Run loop (the macro layer of the layered time model in doc ch. 05):
+//! discrete-event advancement at "day" granularity, driven by the generic
+//! kernel ([`crate::kernel`]: Clock / EventQueue / System).
 //!
-//! 事件调度(与 Phase 1 的双层 for 循环逐位对应):第 d 天依次入队
-//! `DayOpen(d)` → 每个玩家一个 `PlayerDay`(id 升序)→ `DayClose(d)`;
-//! 事件按 (tick, seq) 全序出队,出队序即入队序——重构不改行为,
-//! 黄金快照逐字节一致是验收线。
+//! Event scheduling (bit-for-bit equivalent to Phase 1's double for loop):
+//! for day d, enqueue `DayOpen(d)` → one `PlayerDay` per player (ascending id)
+//! → `DayClose(d)`. Events dequeue in the total (tick, seq) order, and the
+//! dequeue order equals the enqueue order — the refactor changed no behavior,
+//! and byte-identical golden snapshots are the acceptance line.
 //!
-//! 每个玩家每天的事件序列:
-//! 会话数抽样 → 逐会话动作选择(副本 / 强化 / 闲逛)→ 战斗解析结算 →
-//! 奖励入账与成长 → 日结战力 → 停滞计数 → 流失伯努利。
+//! Per player per day:
+//! session-count sample → per-session action choice (dungeon / upgrade /
+//! idle) → resolved battle settlement → reward crediting and growth →
+//! end-of-day power → idle streak → churn Bernoulli.
 //!
-//! 确定性:玩家按 id 升序处理(顺序不影响结果——随机数全按键派生,
-//! 这里只是让执行序固定);第 r 个 replicate 的种子为 base_seed + r,
-//! 分群也按 replicate 种子派生,replicate 间独立,A/B 臂间同键可比(CRN)。
+//! Determinism: players are processed in ascending id (order does not affect
+//! results — random numbers are all key-derived; this merely pins the
+//! execution order); replicate r has seed base_seed + r, and cohorts are
+//! derived from the replicate seed as well, so replicates are independent
+//! and A/B arms are comparable with the same keys (CRN).
 
 mod event;
 mod registry;

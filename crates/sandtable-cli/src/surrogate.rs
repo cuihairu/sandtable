@@ -1,5 +1,7 @@
-//! 随机森林代理子命令面(文档 12 章自动寻优增量):sweep 产物 →
-//! 森林训练 / 参数预测 / 特征重要性。只读产物不进仿真路径。
+//! Random-forest surrogate subcommand surface (doc ch. 12 automatic
+//! optimization increment): sweep artifacts → forest training / parameter
+//! prediction / feature importance. Read-only artifacts, never on the
+//! simulation path.
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,16 +11,18 @@ use anyhow::Context;
 use crate::args::SurrogateAction;
 use sandtable_core as core;
 
-/// sweep.json 回读结构(只要 spec 与 results;meta / counts 忽略)。
+/// sweep.json read-back structure (only spec and results; meta / counts
+/// ignored).
 #[derive(serde::Deserialize)]
 pub(crate) struct SweepRun {
     pub(crate) spec: core::sweep::SweepSpec,
     pub(crate) results: Vec<core::sweep::CandidateResult>,
 }
 
-/// 随机森林代理子命令(文档 12 章自动寻优增量,2026-10-10 裁定):
-/// sweep 产物 → 森林训练 / 参数预测 / 特征重要性。只读产物不进仿真路径。
-/// 配置错误走退出码 2。
+/// Random-forest surrogate subcommand (doc ch. 12 automatic optimization
+/// increment, ruled 2026-10-10): sweep artifacts → forest training /
+/// parameter prediction / feature importance. Read-only artifacts, never
+/// on the simulation path. Config errors exit with code 2.
 pub(crate) fn run_surrogate(action: &SurrogateAction) -> anyhow::Result<()> {
     match action {
         SurrogateAction::Train {
@@ -50,7 +54,8 @@ pub(crate) fn run_surrogate(action: &SurrogateAction) -> anyhow::Result<()> {
                 seed: *seed,
             };
             let model = core::surrogate::RandomForest::fit(&run.results, key, spec)?;
-            // 训练内 MAE:同批 Ok 候选回代
+            // In-training MAE: substituted back over the same batch of Ok
+            // candidates
             let key_name = key.name();
             let mut n_eval = 0usize;
             let mut abs_err = 0.0f64;
@@ -98,7 +103,8 @@ pub(crate) fn run_surrogate(action: &SurrogateAction) -> anyhow::Result<()> {
                 .with_context(|| format!("读取 {} 失败", model.display()))?;
             let forest: core::surrogate::RandomForest = serde_json::from_str(&raw)
                 .with_context(|| format!("{} 解析失败(代理模型)", model.display()))?;
-            // model.json 是外部输入面:回读先校验(特征下标越界会在预测时 panic)
+            // model.json is an external input surface: validate on read-back
+            // (an out-of-range feature index would panic at predict time)
             forest
                 .validate()
                 .map_err(|e| anyhow::anyhow!("模型无效: {e}"))?;

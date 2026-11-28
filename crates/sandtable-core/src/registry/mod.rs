@@ -1,8 +1,10 @@
-//! 参数注册表(文档 07 章):路径 → 类型 / 默认值 / 说明。
+//! Parameter registry (doc ch. 07): path → type / default / description.
 //!
-//! 加载时校验:未知路径报错(附相近路径建议)、节形状不符报错;
-//! 类型与取值范围由 serde 反序列化与 [`crate::config::validate`] 把关。
-//! 注册表是静态表,运行期寻址零字符串查找(sweep / override 的寻址基础)。
+//! Load-time validation: unknown paths error (with near-path suggestions)
+//! and mismatched section shapes error; types and value ranges are gated by
+//! serde deserialization and [`crate::config::validate`]. The registry is a
+//! static table with zero-string runtime addressing (the addressing basis
+//! of sweep / override).
 
 mod access;
 mod spec;

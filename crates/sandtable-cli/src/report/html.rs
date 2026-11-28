@@ -1,4 +1,5 @@
-//! 报告渲染面:HTML 外壳 + 各板块(字符串拼接,无模板引擎)。
+//! Report rendering surface: HTML shell + sections (string concatenation,
+//! no template engine).
 
 use std::collections::BTreeMap;
 
@@ -87,7 +88,8 @@ pub(crate) fn esc(s: &str) -> String {
     out
 }
 
-/// 数值展示:大数少小数位、小数保 4 位,列宽稳定。
+/// Numeric display: large numbers fewer decimals, small numbers keep 4
+/// places — stable column widths.
 pub(crate) fn f(v: f64) -> String {
     if v == 0.0 {
         "0".into()
@@ -98,10 +100,12 @@ pub(crate) fn f(v: f64) -> String {
     }
 }
 
-// ---------------------------------------------------------------- 总览板块
+// ---------------------------------------------------------------- Overview section
 
-/// 总览块(原计划 Phase 7:Dashboard):run 身份一屏读全——规模 / 时长 /
-/// replicates / 种子 / 版本 / config_hash。取第一份 report 的 meta 与首 replicate。
+/// Overview section (originally planned Phase 7: Dashboard): the run's
+/// identity readable on one screen — scale / duration / replicates / seed /
+/// versions / config_hash. Takes the first report's meta and its first
+/// replicate.
 pub(crate) fn section_overview(body: &mut String, src: &Sources) {
     let Some(r) = src.reports.first() else {
         return;
@@ -145,7 +149,8 @@ pub(crate) fn section_overview(body: &mut String, src: &Sources) {
         chips.push(("model_version", s_of("model_version")));
         chips.push(("git_sha", s_of("git_sha")));
     }
-    // 多份 report 可能是不同配置:列出不同 hash 数,页内各板块按报告分列
+    // Multiple reports may be different configs: list the distinct hash
+    // count; in-page sections are grouped per report
     let mut hashes: Vec<String> = src
         .reports
         .iter()
@@ -181,10 +186,12 @@ pub(crate) fn section_overview(body: &mut String, src: &Sources) {
     body.push_str("</div>\n");
 }
 
-// ------------------------------------------------------------- 分群画像板块
+// ------------------------------------------------------------- Cohort profile section
 
-/// 分群画像(原计划 Phase 7:Population Analysis):按 report 聚合三分群——
-/// 人数取首 replicate(人口结构固定),流失率跨 replicate 合并,均值跨 replicate 平均。
+/// Cohort profile (originally planned Phase 7: Population Analysis):
+/// aggregate the three cohorts per report — counts from the first replicate
+/// (population structure is fixed), churn rate merged across replicates,
+/// means averaged across replicates.
 pub(crate) fn section_population(body: &mut String, src: &Sources) {
     for r in &src.reports {
         let Some(results) = r.get("results").and_then(Value::as_array) else {
@@ -227,9 +234,13 @@ pub(crate) fn section_population(body: &mut String, src: &Sources) {
                 .filter_map(|a| a.get(i))
                 .filter(|c| c.get("cohort").and_then(Value::as_str) == Some(name))
                 .collect();
-            // I-026 · 均值除数必须跟条目数:某 replicate 缺该分群(索引错位或
-            // 空群被省)时,旧代码除以 results.len() 会把均值稀释。
-            // 均值走内核聚合 core::experiment::summarize(与 KPI 板块同口径)。
+            // I-026 · the mean's divisor must follow the entry count: when a
+            // replicate lacks this cohort (index misalignment or an empty
+            // cohort omitted), the old code divided by results.len(),
+            // diluting the mean.
+            // Means go through the kernel aggregation
+            // core::experiment::summarize (same contract as the KPI
+            // section).
             let vals = |field: &str| -> Vec<f64> {
                 per.iter()
                     .filter_map(|c| c.get(field).and_then(Value::as_f64))
@@ -285,9 +296,10 @@ pub(crate) fn section_population(body: &mut String, src: &Sources) {
     }
 }
 
-// ------------------------------------------------------------------ KPI 板块
+// ------------------------------------------------------------------ KPI section
 
-/// 报告用 KPI 列表:(JSON 字段, 表头)。retention 系列是 Option,短跑为 null 时跳过。
+/// KPI list used by the report: (JSON field, header). The retention series
+/// are Options, skipped when a short run leaves them null.
 const KPIS: [(&str, &str); 8] = [
     ("retention_d3", "D3 留存"),
     ("retention_d7", "D7 留存"),
@@ -330,11 +342,12 @@ pub(crate) fn section_kpi(body: &mut String, src: &Sources) {
     body.push_str("</tbody></table>\n");
 }
 
-// ----------------------------------------------------------- 群体分位板块
+// ----------------------------------------------------------- Population quantiles section
 
-/// 群体分位曲线(原计划 Phase 7:Population Analysis 的分布面):
-/// power_snapshots 的 p50/p90/p99 随快照日三线同轴;快照日是抽样点非逐天,
-/// 各 replicate 的同日分位取平均。
+/// Population quantile curves (the distribution face of the originally
+/// planned Phase 7: Population Analysis): power_snapshots' p50/p90/p99 on
+/// one axis over snapshot days; snapshot days are sampling points, not
+/// every day, and each day's quantiles are averaged across replicates.
 pub(crate) fn section_power_dist(body: &mut String, src: &Sources) {
     for r in &src.reports {
         let Some(results) = r.get("results").and_then(Value::as_array) else {
@@ -405,7 +418,7 @@ pub(crate) fn section_power_dist(body: &mut String, src: &Sources) {
     }
 }
 
-// --------------------------------------------------------------- A/B 对比板块
+// --------------------------------------------------------------- A/B comparison section
 
 fn verdict_text(v: &str) -> &'static str {
     match v {
@@ -457,7 +470,7 @@ pub(crate) fn section_compare(body: &mut String, src: &Sources) {
     }
 }
 
-// --------------------------------------------------------------- 扫描板块
+// --------------------------------------------------------------- Sweep section
 
 pub(crate) fn section_sweep(body: &mut String, src: &Sources) {
     for sw in &src.sweeps {
@@ -502,7 +515,8 @@ pub(crate) fn section_sweep(body: &mut String, src: &Sources) {
             ));
         }
 
-        // 列:参数(全路径,诚实)、状态、各指标均值、各目标判定
+        // Columns: parameters (full paths, honestly), status, per-metric
+        // means, per-target verdicts
         let mut metrics: Vec<String> = Vec::new();
         for r in results {
             for (name, _) in stat_map(r) {
@@ -597,14 +611,18 @@ pub(crate) fn section_sweep(body: &mut String, src: &Sources) {
         }
         body.push_str("</tbody></table>\n");
 
-        // 单轴才有"指标随参数变化"的图;多轴网格摊在两维上,不硬画
+        // Only single-axis sweeps get a "metric vs parameter" chart; a
+        // multi-axis grid spreads across two dimensions and is not forced
+        // into one
         if params.len() == 1 {
             section_sweep_charts(body, src, results, &params[0], &metrics);
         }
     }
 }
 
-/// 单轴扫描折线图:每指标一图,均值折线 + CI 须;推荐与扫描同轴时叠基线与可行区间带。
+/// Single-axis sweep line charts: one chart per metric, mean line + CI
+/// whiskers; when the recommendation shares the sweep's axis, the baseline
+/// and feasible interval band are overlaid.
 pub(crate) fn section_sweep_charts(
     body: &mut String,
     src: &Sources,
@@ -627,7 +645,8 @@ pub(crate) fn section_sweep_charts(
             mark = Some((b, interval));
         }
     }
-    // 每候选:(轴值, 指标统计);ok 才有指标,失败候选自然缺
+    // Per candidate: (axis value, metric stats); only ok candidates carry
+    // stats, failed ones naturally lack them
     let mut pts: Vec<(f64, Vec<Stat>)> = results
         .iter()
         .filter_map(|r| {
@@ -672,7 +691,7 @@ pub(crate) fn section_sweep_charts(
     body.push_str("</div>\n");
 }
 
-// ----------------------------------------------------------- 推荐板块
+// ----------------------------------------------------------- Recommendation section
 
 fn fnum(v: Option<&Value>) -> String {
     v.and_then(Value::as_f64)
@@ -783,9 +802,10 @@ pub(crate) fn section_recommend(body: &mut String, src: &Sources) {
     }
 }
 
-// ----------------------------------------------------------- 按天时序板块
+// ----------------------------------------------------------- Daily series section
 
-/// days.csv → 每数值列一张小折线图(各列自持 y 范围,量纲不互扰)。
+/// days.csv → one small line chart per numeric column (each column holds
+/// its own y range; units do not interfere).
 pub(crate) fn section_days(body: &mut String, src: &Sources) {
     for csv in &src.days {
         let Some((cols, rows)) = days_frame(csv) else {
@@ -812,10 +832,11 @@ pub(crate) fn section_days(body: &mut String, src: &Sources) {
     }
 }
 
-// ----------------------------------------------------------- 经济流板块
+// ----------------------------------------------------------- Economy flow section
 
-/// 经济流(原计划 Phase 7:Economy Flow):产出 vs 消耗双线(同量纲共用 y 轴)
-/// + 累计汇总(合计 sink = Σ消耗 / Σ产出)。
+/// Economy flow (originally planned Phase 7: Economy Flow): earned vs
+/// spent as two lines (same units, shared y axis) + cumulative summary
+/// (total sink = Σspent / Σearned).
 pub(crate) fn section_economy(body: &mut String, src: &Sources) {
     for csv in &src.days {
         let Some((cols, rows)) = days_frame(csv) else {
@@ -872,10 +893,12 @@ pub(crate) fn section_economy(body: &mut String, src: &Sources) {
     }
 }
 
-// ----------------------------------------------------------- 成长曲线板块
+// ----------------------------------------------------------- Progression section
 
-/// 成长曲线(原计划 Phase 7:Progression Curve):平均战力按天(存量)+
-/// 升级次数累计(节奏;战力与升级次数量纲悬殊,分图各持 y 轴,不硬画双轴)。
+/// Progression curves (originally planned Phase 7: Progression Curve):
+/// mean power per day (a stock) + cumulative level-ups (the pace; power and
+/// level-up counts differ hugely in units, so separate charts each hold
+/// their own y axis rather than forcing a dual axis).
 pub(crate) fn section_progression(body: &mut String, src: &Sources) {
     for csv in &src.days {
         let Some((cols, rows)) = days_frame(csv) else {
@@ -923,4 +946,4 @@ pub(crate) fn section_progression(body: &mut String, src: &Sources) {
     }
 }
 
-// ------------------------------------------------------------ 手写 SVG 图
+// ------------------------------------------------------------ Hand-written SVG charts

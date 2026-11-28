@@ -1,37 +1,46 @@
-//! 战斗系统:解析结算(文档 05 章)。
+//! Combat system: resolved settlement (doc ch. 05).
 //!
-//! 一场战斗是一个事件:内部按回合推进,但不是 Fixed Tick——没有时间轴,
-//! 只有回合序号;MVP 不需要帧级机制,结算一次得出胜负与产出。
+//! One battle is one event: internally it advances by rounds, but it is not
+//! a fixed tick — there is no timeline, only a round index. The MVP needs no
+//! frame-level mechanics; one settlement yields win/loss and rewards.
 //!
-//! 随机键约定:第 k 场战斗(k = battle_index)第 r 轮,玩家侧键为
-//! `k * ROUND_STRIDE + r`,怪物侧键为 `k * ROUND_STRIDE + MAX_ROUND_SLOTS + r`
-//! (hit 与 damage 是不同 purpose)。因此前面战斗的回合数变化不会错位后续
-//! 战斗的随机路径,玩家与怪物的键空间互不重叠(文档 06 章)。
+//! Keyed-random convention: in battle k (k = battle_index), round r, the
+//! player-side key is `k * ROUND_STRIDE + r`, the monster-side key is
+//! `k * ROUND_STRIDE + MAX_ROUND_SLOTS + r` (hit and damage are different
+//! purposes). Therefore a change in earlier battles' round counts cannot
+//! shift later battles' random paths, and player / monster key spaces stay
+//! disjoint (doc ch. 06).
 
 use crate::config::{DamageModel, SimConfig};
 use crate::rng::{DayRng, Purpose, MAX_ROUND_SLOTS};
 
-/// 一场战斗占用的键空间:玩家与怪物各 MAX_ROUND_SLOTS。
+/// Key space occupied by one battle: MAX_ROUND_SLOTS each for player and
+/// monster.
 const ROUND_STRIDE: u32 = 2 * MAX_ROUND_SLOTS;
 
-/// 单击伤害(文档 21 阻力 #1 两口径):差值 = attack − defense + var;
-/// 比值 = ratio_k·attack/(attack + defense) + var。同下限 1、浮动同叠加点,
-/// 比值口径先按 f64 合成再取整(两次截断会系统性偏低)。
+/// Per-strike damage (doc ch. 21 friction #1, both conventions): difference
+/// = attack − defense + var; ratio = ratio_k·attack/(attack + defense) + var.
+/// Both floor at 1 with variance added at the same point; the ratio
+/// convention composes in f64 and only then truncates (two truncations would
+/// systematically bias damage low).
 fn strike_damage(cfg: &SimConfig, attack: i64, defense: i64, var: i64) -> i64 {
     let c = &cfg.combat;
     match c.damage_model {
         Some(DamageModel::Ratio) => {
-            // 加法留在 f64 域:极端派生值(attack 逼近 i64::MAX)在 i64 域相加
-            // 会溢出,f64 域不溢出且口径不变(ST-AUD-15)
+            // Keep the addition in the f64 domain: extreme derived values
+            // (attack approaching i64::MAX) would overflow an i64 addition;
+            // f64 does not overflow and the convention stays unchanged
+            // (ST-AUD-15)
             ((c.ratio_k * attack as f64 / (attack as f64 + defense as f64) + var as f64) as i64)
                 .max(1)
         }
-        // 差值口径同口径饱和:减法/加法都可能触界
+        // Saturating arithmetic for the difference convention too: both the
+        // subtraction and the addition can hit a boundary
         _ => attack.saturating_sub(defense).saturating_add(var).max(1),
     }
 }
 
-/// 第 t 层怪物数值(由配置推导;t 从 0 起)。
+/// Tier-t monster stats (derived from config; t starts at 0).
 #[derive(Debug, Clone)]
 pub struct Monster {
     pub tier: u32,
@@ -42,11 +51,14 @@ pub struct Monster {
     pub xp: i64,
 }
 
-/// 由配置计算第 tier 层怪物。
+/// Compute the tier-th monster from config.
 ///
-/// 数值形状二选一(文档 21 章):`tier_table` 给出时按层取值,行内产出缺省
-/// 回退几何;否则按第 0 层 × 增长率几何推导。表模式下 tier 越界(tier ≥ 表长)
-/// 同样回退几何,供 `validate` 之外的调用兜底。
+/// Two numeric shapes (doc ch. 21): when `tier_table` is given, values are
+/// read per tier and missing in-row rewards fall back to the geometric
+/// series; otherwise stats derive geometrically from tier 0 × growth rate.
+/// In table mode an out-of-range tier (tier ≥ table length) also falls back
+/// to the geometric derivation, as a safety net for callers outside
+/// `validate`.
 pub fn monster_of(cfg: &SimConfig, tier: u32) -> Monster {
     let d = &cfg.dungeon;
     if let Some(rows) = &d.tier_table {
@@ -76,28 +88,40 @@ pub fn monster_of(cfg: &SimConfig, tier: u32) -> Monster {
     }
 }
 
-/// 怪物综合战力(与 Actor::power_of 同口径,供测试与后续系统参考)。
+/// Monster composite power (same convention as Actor::power_of; for tests
+/// and future systems' reference).
 pub fn monster_power(m: &Monster) -> i64 {
     m.attack * 2 + m.defense + m.hp / 10
 }
 
-/// 玩家选层:从最高层往下,取第一个满足两个确定性估算条件的层:
-/// ① 期望清剿轮数(必中口径)≤ [`CLEAR_BUDGET_ROUNDS`](不磨超时);
-/// ② 期望承伤(计入怪物命中率)≤ 生命八成(不送死)。
-/// 都不满足则退回第 0 层。估算用期望值、不消耗随机数,保持确定性。
+/// Player tier pick: from the highest tier downward, take the first tier
+/// satisfying two deterministic estimate conditions:
+/// ① expected clear rounds (guaranteed-hit convention) ≤
+///    [`CLEAR_BUDGET_ROUNDS`] (no timeout grind);
+/// ② expected incoming damage (factoring monster hit rate) ≤ 80% of hp
+///    (no suicide run).
+/// If none qualify, fall back to tier 0. Estimates use expected values and
+/// consume no random numbers, preserving determinism.
 pub fn pick_tier(attack: i64, defense: i64, hp: i64, cfg: &SimConfig) -> u32 {
     let ratio = matches!(cfg.combat.damage_model, Some(DamageModel::Ratio));
     for t in (0..cfg.dungeon.tiers).rev() {
         let m = monster_of(cfg, t);
-        // 期望口径(必中、零浮动)与 settle_battle 同式:比值口径下限同样取 1
-        // (弱打强仍有少量伤害,轮数有限);差值口径承伤下限 0(打不穿 = 零承伤)
+        // Expected-value convention (guaranteed hit, zero variance) matches
+        // settle_battle: the ratio convention also floors at 1 (a weak
+        // attacker still deals some damage, rounds stay finite); the
+        // difference convention floors incoming damage at 0 (cannot pierce
+        // = zero incoming damage)
         let dmg_out = if ratio {
-            // 分母与 strike_damage 同口径(2026-11-15 审核复核):两处都先在
-            // f64 域相加再算比值。练级增益可把 attack/defense 推入 i64 边界,
-            // 入口门不含 level_*_gain;若这里改走 i64 饱和相加,巨值会被
-            // 截在 i64::MAX,f64 侧仍继续增长,估算伤害与实战伤害系统性偏离
-            // (attack=i64::MAX、defense≈1e15、ratio_k=10 时估算 10 / 实际 9,
-            // 使 200 血怪物被算成 20 轮可清而非 23 轮,选层突破轮数预算)
+            // The denominator follows the same convention as strike_damage
+            // (2026-11-15 review): both add in f64 before dividing. Level-up
+            // gains can push attack/defense to the i64 boundary; the intake
+            // gate does not include level_*_gain. If this site switched to
+            // saturating i64 addition, huge values would be clamped to
+            // i64::MAX while the f64 side kept growing, so estimated damage
+            // would diverge systematically from actual damage
+            // (attack=i64::MAX, defense≈1e15, ratio_k=10: estimated 10 vs
+            // actual 9 — a 200-hp monster looks clearable in 20 rounds
+            // instead of 23, letting tier pick break the round budget)
             ((cfg.combat.ratio_k * attack as f64 / (attack as f64 + m.defense as f64)) as i64)
                 .max(1)
         } else {
@@ -108,7 +132,8 @@ pub fn pick_tier(attack: i64, defense: i64, hp: i64, cfg: &SimConfig) -> u32 {
             continue;
         }
         let dmg_in = if ratio {
-            // 与 dmg_out 同口径:分母在 f64 域相加,见上(2026-11-15)
+            // Same convention as dmg_out: denominator sums in f64, see above
+            // (2026-11-15)
             ((cfg.combat.ratio_k * m.attack as f64 / (m.attack as f64 + defense as f64)) as i64)
                 .max(1)
         } else {
@@ -116,10 +141,14 @@ pub fn pick_tier(attack: i64, defense: i64, hp: i64, cfg: &SimConfig) -> u32 {
         };
         if dmg_in > 0 {
             let incoming = (rounds as f64 * cfg.combat.p_hit_monster * dmg_in as f64) as i64;
-            // 「生命八成」取精确整数解:先除后补余,乘积不落 i64 域。
-            // hp 可达 i64 边界(练级 hp 增益饱和所致),饱和乘法会先截断乘积
-            // ——hp=i64::MAX 时阈值为 922337203685477580 而非 7378697629483820645,
-            // 承伤守卫因此系统性偏严,把本可上最高层的选择判为送死(2026-11-15)
+            // "80% of hp" uses an exact integer formula: divide first, then
+            // add the remainder — the product never enters the i64 domain.
+            // hp can reach the i64 boundary (saturating level hp gains);
+            // saturating multiplication would truncate the product first:
+            // at hp=i64::MAX the threshold becomes 922337203685477580
+            // instead of 7378697629483820645, making the incoming-damage
+            // guard systematically too strict and judging a legal top-tier
+            // pick suicidal (2026-11-15)
             let threshold = hp / 10 * 8 + (hp % 10) * 8 / 10;
             if incoming > threshold {
                 continue;
@@ -130,12 +159,15 @@ pub fn pick_tier(attack: i64, defense: i64, hp: i64, cfg: &SimConfig) -> u32 {
     0
 }
 
-/// 选层的清剿轮数预算(远小于 max_rounds,留命中波动的余量)。
+/// Clear-round budget for tier selection (well below max_rounds to leave
+/// headroom for hit variance).
 pub const CLEAR_BUDGET_ROUNDS: u32 = 20;
 
-/// 向上取整除法。先除后补余(不用 `a + b - 1`:巨值 a/b 在求和处溢出
-/// i64),商超 u32::MAX 时饱和——上层按「轮数过大 → 弃层」处理,而非
-/// 回绕成小轮数使选层失真(2026-11-12 审核修复批 P1)。
+/// Ceiling division. Divide first, then add the remainder (not `a + b - 1`:
+/// for huge a/b the sum overflows i64); saturate when the quotient exceeds
+/// u32::MAX — the caller treats this as "too many rounds → discard tier",
+/// rather than wrapping into a small round count that would distort tier
+/// selection (2026-11-12 audit-remediation batch P1).
 fn ceil_div(a: i64, b: i64) -> u32 {
     debug_assert!(b > 0);
     let q = a / b;
@@ -146,18 +178,19 @@ fn ceil_div(a: i64, b: i64) -> u32 {
     }
 }
 
-/// 战斗结算结果。
+/// Battle settlement result.
 #[derive(Debug, Clone, Copy)]
 pub struct BattleOutcome {
     pub win: bool,
     pub rounds: u32,
-    /// 玩家造成的总伤害
+    /// Total damage dealt by the player
     pub damage_dealt: i64,
     pub gold: i64,
     pub xp: i64,
 }
 
-/// 解析结算一场战斗。攻击方数值由调用方传入(玩家或测试构造)。
+/// Resolve one battle. Attacker-side stats are supplied by the caller (the
+/// player, or a test fixture).
 pub fn settle_battle(
     attack: i64,
     defense: i64,
@@ -176,7 +209,7 @@ pub fn settle_battle(
     let m_base = key_base + MAX_ROUND_SLOTS;
 
     for r in 0..c.max_rounds {
-        // 玩家先手
+        // Player strikes first
         if rng
             .draw_indexed(Purpose::CombatHit, key_base + r)
             .chance(c.p_hit)
@@ -197,7 +230,8 @@ pub fn settle_battle(
                 xp: monster.xp,
             };
         }
-        // 怪物反击(键空间与玩家错开 MAX_ROUND_SLOTS)
+        // Monster counterattacks (key space offset from the player's by
+        // MAX_ROUND_SLOTS)
         if rng
             .draw_indexed(Purpose::CombatHit, m_base + r)
             .chance(c.p_hit_monster)
@@ -205,8 +239,10 @@ pub fn settle_battle(
             let var = rng
                 .draw_indexed(Purpose::CombatDamage, m_base + r)
                 .range_i64(-c.dmg_var, c.dmg_var);
-            // 承伤同样走饱和:入口门不含 level_*_gain,负增益可把 hp 推成负数,
-            // 负 a_hp 再减正伤害会溢出 i64(debug panic / release 回绕)
+            // Incoming damage is saturating too: the intake gate excludes
+            // level_*_gain, so a negative gain can push hp negative; a
+            // negative a_hp minus positive damage would overflow i64 (debug
+            // panic / release wraparound)
             a_hp = a_hp.saturating_sub(strike_damage(cfg, monster.attack, defense, var));
         }
         if a_hp <= 0 {
@@ -219,7 +255,7 @@ pub fn settle_battle(
             };
         }
     }
-    // 超时判负(磨不死怪物)
+    // Timeout = defeat (the monster could not be ground down)
     BattleOutcome {
         win: false,
         rounds: c.max_rounds,
@@ -236,21 +272,26 @@ mod tests {
         CombatConfig, DamageModel, DungeonConfig, SimConfig, TierRow, MAX_ECONOMY_VALUE,
     };
 
-    /// 2026-11-12 审核修复批 P1:ceil_div 先除后补余,巨值被除数不再经
-    /// `a + b - 1` 溢出 i64(debug panic);商超 u32::MAX 饱和,上层按
-    /// 「轮数过大 → 弃层」处理而非回绕成小轮数使选层失真。
+    /// 2026-11-12 audit-remediation batch P1: ceil_div divides first and
+    /// adds the remainder, so huge numerators no longer overflow i64 via
+    /// `a + b - 1` (debug panic); the quotient saturates above u32::MAX and
+    /// the caller treats that as "too many rounds → discard tier", rather
+    /// than wrapping into a small count that would distort tier selection.
     #[test]
     fn ceil_div_saturates_instead_of_overflowing() {
         assert_eq!(ceil_div(10, 3), 4);
         assert_eq!(ceil_div(9, 3), 3);
         assert_eq!(ceil_div(0, 1), 0);
-        // 旧实现 (i64::MAX + 0) 直接溢出:debug panic / release 回绕为负
+        // The old implementation (i64::MAX + 0) overflowed outright: debug
+        // panic / release wrap to negative
         assert_eq!(ceil_div(i64::MAX, 1), u32::MAX);
         assert_eq!(ceil_div(MAX_ECONOMY_VALUE, 1), u32::MAX);
     }
 
-    /// 巨 hp 最高层进选层:估算轮数饱和 → 弃层落回可达层,debug/release
-    /// 同结果(pokemon 等真实案例的层表量级不受影响)。
+    /// A huge-hp top tier enters tier selection: the estimated round count
+    /// saturates → the tier is discarded and selection falls back to a
+    /// reachable tier, same result in debug/release (tier-table magnitudes
+    /// in real cases such as pokemon are unaffected).
     #[test]
     fn pick_tier_skips_overflow_sized_tier() {
         let cfg = SimConfig {
@@ -280,10 +321,13 @@ mod tests {
         assert_eq!(pick_tier(w.attack, w.defense, w.hp, &cfg), 0);
     }
 
-    /// 2026-11-12 审核复核:练级增益累加走饱和(`level_*_gain` 无入口门)后,
-    /// attack/defense/hp 可到达 i64 边界;选层估算式此前裸做 i64 和/积——
-    /// `hp * 8` 在 debug 构建 panic、release 回绕为负使承伤守卫永假(最高层
-    /// 被误弃),比值式在 `attack + m.defense` 处 overflow panic。
+    /// 2026-11-12 audit review: after level-up gains accumulate with
+    /// saturation (`level_*_gain` has no intake gate), attack/defense/hp can
+    /// reach i64 boundaries; the tier-estimate formulas previously did raw
+    /// i64 sums/products — `hp * 8` panicked in debug and wrapped negative
+    /// in release, making the incoming-damage guard always false (wrongly
+    /// discarding the top tier), while the ratio formula overflowed at
+    /// `attack + m.defense`.
     #[test]
     fn pick_tier_tolerates_saturated_actor_stats() {
         let mk = |model: Option<DamageModel>| SimConfig {
@@ -313,26 +357,32 @@ mod tests {
             },
             ..SimConfig::default()
         };
-        // hp 饱和到 i64 上界(练级 hp 增益饱和所致):承伤守卫 `hp * 8 / 10`
-        // 须与普通大 hp 同判,不 panic、不回绕成负
+        // hp saturates to the i64 upper bound (due to saturating level hp
+        // gains): the incoming-damage guard `hp * 8 / 10` must judge it the
+        // same as an ordinary large hp — no panic, no wrap to negative
         let diff = mk(None);
         assert_eq!(
             pick_tier(100, 1, i64::MAX, &diff),
             pick_tier(100, 1, 1_000_000, &diff)
         );
-        // 比值口径:两条估算式的分母此前裸加 i64,attack/defense 触界即溢出
+        // Ratio convention: both estimate formulas previously did raw i64
+        // addition in the denominator, overflowing as soon as attack/defense
+        // hit a boundary
         let ratio = mk(Some(DamageModel::Ratio));
         assert!(pick_tier(i64::MAX, i64::MAX, i64::MAX, &ratio) < ratio.dungeon.tiers);
-        // 差值口径同值边界
+        // Same boundary values for the difference convention
         assert!(pick_tier(i64::MAX, i64::MIN, i64::MAX, &diff) < diff.dungeon.tiers);
     }
 
-    /// 2026-11-15 审核复核(2026-11-13 深审 Critical):练级增益无正门,
-    /// `level_hp_gain` 可为负并经饱和累加把 hp 推成负数;负 a_hp 再减正伤害
-    /// 溢出 i64(debug panic / release 回绕成正,漏判败北)。
+    /// 2026-11-15 audit review (2026-11-13 deep-review Critical): level-up
+    /// gains have no positive-only gate; `level_hp_gain` can be negative and,
+    /// via saturating accumulation, push hp negative; a negative a_hp minus
+    /// positive damage overflows i64 (debug panic / release wraps positive,
+    /// missing the defeat verdict).
     #[test]
     fn settle_battle_tolerates_negative_hp_from_level_gains() {
-        // p_hit=0 使玩家永不命中,承伤每轮必发生,路径最短且无随机分岔
+        // p_hit=0 means the player never hits and incoming damage happens
+        // every round — the shortest path, with no random branching
         let cfg = SimConfig {
             combat: CombatConfig {
                 p_hit: 0.0,
@@ -362,10 +412,12 @@ mod tests {
         assert_eq!(out.xp, 0);
     }
 
-    /// 2026-11-15 审核复核(2026-11-13 深审 Major):估算分母与实战公式分叉——
-    /// 估算计 i64 饱和相加、strike_damage 算 f64 相加,巨值处差一档伤害。
-    /// attack=i64::MAX、defense=1e15、ratio_k=10 时估算 10、实际 9:200 血
-    /// 怪物被算成 20 轮可清(实际 23 轮),选层突破清剿预算。
+    /// 2026-11-15 audit review (2026-11-13 deep-review Major): the estimate
+    /// denominator diverged from the live formula — the estimate did
+    /// saturating i64 addition, strike_damage did f64 addition, differing by
+    /// one damage point at huge values. With attack=i64::MAX, defense=1e15,
+    /// ratio_k=10: estimated 10, actual 9 — a 200-hp monster looked clearable
+    /// in 20 rounds (actually 23), letting tier pick break the clear budget.
     #[test]
     fn pick_tier_denominator_matches_strike_damage_at_bounds() {
         let cfg = SimConfig {
@@ -400,10 +452,12 @@ mod tests {
         assert_eq!(pick_tier(i64::MAX, w.defense, w.hp, &cfg), 0);
     }
 
-    /// 2026-11-15 审核复核(2026-11-13 深审 Major):「生命八成」走饱和乘法时
-    /// 乘积先被截在 i64::MAX,hp=i64::MAX 的阈值实际 922337203685477580
-    /// (精确值 7378697629483820645),承伤守卫系统性偏严。预计承伤 2e18
-    /// 本应上最高层,旧式落回低层。
+    /// 2026-11-15 audit review (2026-11-13 deep-review Major): when "80% of
+    /// hp" used saturating multiplication, the product was first clamped at
+    /// i64::MAX; at hp=i64::MAX the effective threshold was 922337203685477580
+    /// (exact value 7378697629483820645), making the incoming-damage guard
+    /// systematically too strict. Expected incoming damage of 2e18 should
+    /// allow the top tier, but the old formula fell back to a lower one.
     #[test]
     fn pick_tier_threshold_is_exact_eight_tenths_of_hp() {
         let cfg = SimConfig {

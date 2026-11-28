@@ -1,28 +1,31 @@
-//! 指标键:RunMetrics 可提取的比较主指标 + 序列化走 name/parse。
+//! Metric keys: the primary comparison metrics extractable from RunMetrics,
+//! with serialization going through name/parse.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 ///
-/// 序列化走 [`MetricKey::name`] / [`MetricKey::parse`](snake_case,如
-/// `win_rate`),与 CSV 列名、sweep.json 里的约束指标名一致;反序列化
-/// 接受 parse 的全部别名。
+/// Serialization goes through [`MetricKey::name`] / [`MetricKey::parse`]
+/// (snake_case, e.g. `win_rate`), matching the CSV column names and the
+/// constraint metric names in sweep.json; deserialization accepts all of
+/// parse's aliases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MetricKey {
-    /// D7 留存(默认主指标)
+    /// D7 retention (default primary metric)
     RetentionD7,
-    /// D3 留存
+    /// D3 retention
     RetentionD3,
-    /// 全程胜率
+    /// Win rate over the whole run
     WinRate,
-    /// 人均金币产出(全程 / 玩家数)
+    /// Gold output per player (whole run / player count)
     GoldPerPlayer,
-    /// 期末快照 P50 Power
+    /// End-of-run snapshot P50 Power
     PowerP50Final,
-    /// 累计流失率
+    /// Cumulative churn rate
     ChurnRate,
-    /// 抽卡期望抽数 E[T](gacha 未配置时为 None,不进比较)
+    /// Expected gacha pulls E[T] (None when gacha is unconfigured; excluded
+    /// from comparison)
     GachaPullsToHit,
-    /// 人均掉落金币(docs/loot-settlement-design.md;loot 未配置时为
-    /// None,不进比较)
+    /// Loot gold per player (docs/loot-settlement-design.md; None when
+    /// loot is unconfigured, excluded from comparison)
     LootGoldPerPlayer,
 }
 
@@ -78,10 +81,12 @@ impl MetricKey {
         }
     }
 
-    /// 可用性预检(审核整改 P1):对给定配置,该指标是否一定有值。
-    /// 返回不可用原因;None = 可用。此前不可用指标在 run_candidate 里被
-    /// 静默跳过(约束跟着消失、候选照常显示成功),现在在加载实验时
-    /// 显式报错。
+    /// Availability precheck (audit remediation P1): for a given config,
+    /// whether this metric is guaranteed to have a value. Returns the
+    /// unavailability reason; None = available. Previously unavailable
+    /// metrics were silently skipped in run_candidate (the constraint
+    /// vanished while candidates still showed success); now loading an
+    /// experiment errors out explicitly.
     pub fn unavailable_reason(self, cfg: &crate::config::SimConfig) -> Option<&'static str> {
         match self {
             MetricKey::RetentionD3 if cfg.days < 3 => {

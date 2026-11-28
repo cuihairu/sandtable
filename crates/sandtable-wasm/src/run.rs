@@ -1,23 +1,28 @@
-//! 仿真域(web 绑定):replicates 上限 + run_simulation(native/wasm 入口成对)。
+//! Simulation domain (web bindings): the replicates cap + run_simulation
+//! (native/wasm entry pair).
 
 use wasm_bindgen::prelude::*;
 
-// 显式 use 优先于 prelude 的 glob(wasm-bindgen 会导出 core 别名,须显式声明遮蔽回核心 crate)
+// Explicit use wins over the prelude glob (wasm-bindgen exports a core alias; declare it explicitly to shadow back to the core crate)
 use sandtable_core as core;
 use serde_json::json;
 
 use crate::validate::load;
 
-/// 单次 Web 实验的 replicates 上限(内存边界,见模块注释)。
+/// Replicates cap for a single web experiment (memory boundary; see module
+/// doc).
 pub const MAX_REPLICATES: u32 = 64;
 
-/// 运行仿真(native 纯函数):R 个 replicate 的 [`core::metrics::RunMetrics`]
-/// 序列化数组,与 CLI `simulate` report.json 的 `results` 逐字段同构
-/// (同 seed 同配置时逐值相等,含 day_stats / cohort_stats)。
+/// Run a simulation (native pure function): a serialized array of R
+/// [`core::metrics::RunMetrics`], field-for-field isomorphic to the
+/// `results` of the CLI `simulate` report.json (value-identical for the same
+/// seed and config, including day_stats / cohort_stats).
 ///
-/// 另附 `days_csv`:replicate 1 的按天 CSV([`core::export::day_csv`]),
-/// 与 CLI `simulate --out` 写盘的 days.csv **逐字节一致**(文档 09 章契约,
-/// `web_parity` 测试锁死)——浏览器导出的文件 CLI 可直接继续分析。
+/// Also attaches `days_csv`: replicate 1's per-day CSV
+/// ([`core::export::day_csv`]), **byte-identical** to the days.csv the CLI
+/// `simulate --out` writes (doc ch. 09 contract, locked by the `web_parity`
+/// test) — a file exported from the browser can go straight into CLI
+/// analysis.
 pub fn run_simulation_native(yaml: &str, replicates: u32) -> Result<serde_json::Value, String> {
     if replicates == 0 {
         return Err("参数错误: replicates 至少为 1".into());
@@ -41,7 +46,7 @@ pub fn run_simulation_native(yaml: &str, replicates: u32) -> Result<serde_json::
     }))
 }
 
-/// 运行仿真(wasm 入口):返回 JSON 字符串(形状同 [`run_simulation_native`])。
+/// Run a simulation (wasm entry): returns a JSON string (same shape as [`run_simulation_native`]).
 #[wasm_bindgen]
 pub fn run_simulation(yaml: &str, replicates: u32) -> Result<JsValue, JsValue> {
     let v = run_simulation_native(yaml, replicates).map_err(|e| JsValue::from_str(&e))?;

@@ -1,30 +1,35 @@
-//! 输出渲染(文档 09 章):core 只负责把结果渲染成字符串,文件写出由
-//! 壳层(CLI)完成——平台边界的核心例子。
+//! Output rendering (doc ch. 09): core only renders results into strings;
+//! file writing is done by the shell (CLI) — the canonical example of the
+//! platform boundary.
 //!
-//! MVP 输出两种:JSON(完整结构)与 CSV(日序列表);Arrow RecordBatch
-//! 以 `arrow` feature 提供(文档 09 章数据契约,见 [`arrow`] 子模块)。
+//! The MVP outputs two formats: JSON (full structure) and CSV (daily series);
+//! Arrow RecordBatch is available behind the `arrow` feature (doc ch. 09
+//! data contract, see the [`arrow`] submodule).
 
 #[cfg(feature = "arrow")]
 pub mod arrow;
 
 use crate::metrics::RunMetrics;
 
-/// 完整 JSON 报告(美化输出)。
+/// Full JSON report (pretty-printed).
 pub fn to_json(m: &RunMetrics) -> String {
     serde_json::to_string_pretty(m).expect("RunMetrics 序列化不会失败")
 }
 
-/// CSV 列均为数值字段,无需转义;浮点统一 6 位小数,避免科学计数法抖动。
+/// All CSV columns are numeric fields, no escaping needed; floats use a
+/// uniform 6 decimals to avoid scientific-notation jitter.
 fn f(v: f64) -> String {
     format!("{v:.6}")
 }
 
-/// 可选浮点的 CSV 渲染:无定义记空串(与 JSON null 同义),不填 0。
+/// CSV rendering of an optional float: undefined renders as the empty string
+/// (synonym of JSON null), never 0.
 fn f_opt(v: Option<f64>) -> String {
     v.map(f).unwrap_or_default()
 }
 
-/// 日序列 CSV。首行为表头,列与 DayStat 字段一致。
+/// Daily-series CSV. First line is the header; columns match DayStat
+/// fields.
 pub fn day_csv(m: &RunMetrics) -> String {
     let mut out = String::new();
     out.push_str(
@@ -59,7 +64,7 @@ pub fn day_csv(m: &RunMetrics) -> String {
     out
 }
 
-/// 人类可读的终端摘要。
+/// Human-readable terminal summary.
 pub fn summary_text(m: &RunMetrics) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
@@ -145,7 +150,7 @@ pub fn summary_text(m: &RunMetrics) -> String {
     s
 }
 
-/// 比较结果的人类可读摘要。
+/// Human-readable summary of a comparison result.
 pub fn comparison_text(c: &crate::experiment::Comparison) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();

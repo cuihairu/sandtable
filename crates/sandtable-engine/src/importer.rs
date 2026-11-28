@@ -1,16 +1,20 @@
-//! 参考导入器:契约 JSON 的结构与域值校验(设计文档 §3.5 参考实现)。
+//! Reference importer: structural and domain-value validation of contract
+//! JSON (the reference implementation of design doc §3.5).
 //!
-//! 校验分两层:
-//! - **结构层**:kind / schema_version / 必填字段 / 类型(解析期);
-//! - **域值层**:取值范围与一致性(如命中率 ∈ [0,1]、表长 == tiers、
-//!   config_hash 为 64 位十六进制)。
+//! Validation has two layers:
+//! - **Structural layer**: kind / schema_version / required fields / types
+//!   (at parse time);
+//! - **Domain-value layer**: ranges and consistency (e.g. hit probability
+//!   ∈ [0,1], table length == tiers, config_hash being 64 hex digits).
 //!
-//! 域值校验是契约的回归 oracle:引擎侧拿到的一定是「沙盘语义自洽」的契约。
+//! Domain-value validation is the contract's regression oracle: whatever the
+//! engine side receives is guaranteed to be a semantically self-consistent
+//! sandtable contract.
 
 use super::contract::*;
 use crate::error::{Error, Result};
 
-/// 校验并加载契约(JSON 文本)。
+/// Validate and load a contract (JSON text).
 pub fn load(json: &str) -> Result<EngineContract> {
     let contract: EngineContract =
         serde_json::from_str(json).map_err(|e| Error::Contract(format!("JSON 解析失败: {e}")))?;
@@ -19,7 +23,8 @@ pub fn load(json: &str) -> Result<EngineContract> {
 }
 
 impl EngineContract {
-    /// 结构与域值校验(幂等,导出产物亦可通过)。
+    /// Structural and domain-value validation (idempotent; exported output
+    /// also passes).
     pub fn validate(&self) -> Result<()> {
         if self.kind != KIND_CONTRACT {
             return Err(Error::Contract(format!(
@@ -38,7 +43,7 @@ impl EngineContract {
     }
 }
 
-/// config_hash 形态:64 位小写十六进制(SHA-256)。
+/// config_hash shape: 64 lowercase hex digits (SHA-256).
 fn check_hash(hash: &str) -> Result<()> {
     let ok = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
     if !ok {
@@ -289,7 +294,8 @@ impl LootContract {
                 }
             }
         }
-        // 结算已接入:胜利绑定表与条目数额必须自洽(与 core validate 同口径)
+        // Settlement is wired in: the victory-bound table and item amounts
+        // must be self-consistent (same convention as core validate)
         if self.on_victory.trim().is_empty() {
             return Err(Error::Contract("loot.on_victory 必须指名掉落表名".into()));
         }

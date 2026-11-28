@@ -1,10 +1,13 @@
-//! 调度面快照:对每个注册系统逐事件真实调用 `subscribed`,订阅矩阵与代码同源。
+//! Schedule-surface snapshot: actually invoke `subscribed` per event for each
+//! registered system, so the subscription matrix shares one source with the
+//! code.
 use crate::config::SimConfig;
 
 use super::event::{probe_event, ALL_EVENT_KINDS};
 use super::system::build_systems;
 pub fn system_registry(cfg: &SimConfig, seed: u64) -> Vec<(String, Vec<&'static str>)> {
-    // 与 run_impl 同法局部 clone:系统与公式同域,借期可统一
+    // Local clone, same trick as run_impl: systems and the formula share one
+    // domain, so their borrow periods can be unified
     let cfg = cfg.clone();
     let xp_needed_formula =
         crate::formula::compile(&cfg.formulas.xp_needed, crate::formula::XP_NEEDED_VARS)

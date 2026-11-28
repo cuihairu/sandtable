@@ -1,8 +1,10 @@
-//! Sandtable CLI 库面:跨壳层复用的数据交换模块(workbook / xlsx 读取)。
+//! Sandtable CLI library surface: data-exchange modules reused across
+//! shells (workbook / xlsx reading).
 //!
-//! 二进制入口仍在 `src/main.rs`;此 lib 只暴露需要被其他 crate(MCP 校准的
-//! .xlsx 观测数据入口、往返测试)复用的模块。仿真与统计不在这里——内核在
-//! sandtable-core,壳层不做任何数值重算。
+//! The binary entry point stays in `src/main.rs`; this lib exposes only the
+//! modules other crates reuse (the MCP calibration .xlsx observation-data
+//! entry, round-trip tests). Simulation and statistics are not here — the
+//! kernel lives in sandtable-core; the shell does no numeric recomputation.
 
 pub mod workbook;
 pub mod xlsx;

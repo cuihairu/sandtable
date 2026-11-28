@@ -5,8 +5,9 @@ use crate::rng::DayRng;
 use crate::systems::combat::{monster_of, settle_battle};
 use crate::world::World;
 
-/// 日粒度观测钩子(阶段 3 通道):收集逐日 {存活数, 非流失金币存量,
-/// 流失数},与 DayClose 记账对账。
+/// Day-granularity observation hook (phase 3 channel): collects per-day
+/// {alive count, non-churned gold supply, churned count} and reconciles
+/// against DayClose bookkeeping.
 struct CollectHook {
     days: Vec<(u64, i64, u64)>,
 }
@@ -29,8 +30,10 @@ impl DayHook for CollectHook {
     }
 }
 
-/// 钩子只读:带钩子与不带钩子同配置同 seed 逐位一致(零行为变化);
-/// 逐日观测的金币存量与 DayClose 记账的 gold_supply 同源;天序 1..=days。
+/// Hooks are read-only: with-hook vs without-hook runs of the same config
+/// and seed are bit-identical (zero behavior change); the per-day observed
+/// gold supply shares its source with DayClose's gold_supply bookkeeping;
+/// days come in order 1..=days.
 #[test]
 fn day_hook_readonly_and_matches_day_stats() {
     let cfg = SimConfig {
@@ -58,8 +61,9 @@ fn day_hook_readonly_and_matches_day_stats() {
     }
 }
 
-/// 固定伤害、必中、怪物不还手的解析战斗有闭式解:
-/// 轮数 = ceil(hp / (attack − defense)),伤害 = 轮数 × (attack − defense)。
+/// With fixed damage, guaranteed hits, and a monster that never fights
+/// back, the resolved battle has a closed form:
+/// rounds = ceil(hp / (attack − defense)), damage = rounds × (attack − defense).
 #[test]
 fn analytic_battle_closed_form() {
     let mut cfg = SimConfig::default();
@@ -67,13 +71,14 @@ fn analytic_battle_closed_form() {
     cfg.combat.p_hit_monster = 0.0;
     cfg.combat.dmg_var = 0;
     cfg.combat.max_rounds = 32;
-    // 62e1185 起缺省 m_hp 300→250、m_defense 20→150:原 attack 120 已破不了
-    // 防(dmg=max(120-150,1)=1/轮,250 轮 > 32 超时判负),故把 attack 提到
-    // 175 使伤害成为 hp 的干净约数,闭式解仍成立:
+    // Since 62e1185 the defaults are m_hp 300→250, m_defense 20→150: the old
+    // attack 120 can no longer break defense (dmg = max(120-150,1) = 1/round,
+    // 250 rounds > 32 → timeout loss), so attack is raised to 175 making the
+    // damage a clean divisor of hp — the closed form still holds:
     let m = monster_of(&cfg, 0); // hp 250, defense 150
     let mut rng = DayRng::new(1, 1, 1);
     let out = settle_battle(175, 80, 1000, &m, &mut rng, 0, &cfg);
-    // dmg = 175 - 150 = 25/轮 → 250/25 = 10 轮打完 250
+    // dmg = 175 - 150 = 25/round → 250/25 = 10 rounds to clear 250
     assert!(out.win);
     assert_eq!(out.rounds, 10);
     assert_eq!(out.damage_dealt, 250);
@@ -81,7 +86,7 @@ fn analytic_battle_closed_form() {
     assert_eq!(out.xp, cfg.dungeon.reward_xp);
 }
 
-/// 超时判负:磨不死 = 战败。
+/// Timeout means defeat: unable to grind the monster down = a loss.
 #[test]
 fn analytic_battle_timeout_losses() {
     let mut cfg = SimConfig::default();
@@ -91,15 +96,16 @@ fn analytic_battle_timeout_losses() {
     cfg.combat.max_rounds = 4;
     let m = monster_of(&cfg, 0); // hp 300
     let mut rng = DayRng::new(1, 1, 1);
-    // 每轮只造成 1 点(攻击不破防,max(1, ...) 兜底)
+    // Only 1 damage per round (attack cannot break defense; max(1, ...) floor)
     let out = settle_battle(10, 80, 1000, &m, &mut rng, 0, &cfg);
     assert!(!out.win);
     assert_eq!(out.rounds, 4);
     assert_eq!(out.damage_dealt, 4);
 }
 
-/// 比值口径闭式解(文档 21 阻力 #1):必中零浮动下
-/// dmg = floor(k·attack/(attack+defense)),轮数 = ceil(hp / dmg)。
+/// Closed form for the ratio convention (doc ch. 21 friction #1): with
+/// guaranteed hits and zero variance,
+/// dmg = floor(k·attack/(attack+defense)), rounds = ceil(hp / dmg).
 #[test]
 fn ratio_battle_closed_form() {
     let mut cfg = SimConfig::default();
@@ -111,15 +117,18 @@ fn ratio_battle_closed_form() {
     cfg.combat.ratio_k = 200.0;
     let m = monster_of(&cfg, 0); // hp 250, defense 150
     let mut rng = DayRng::new(1, 1, 1);
-    // dmg = floor(200·120/(120+150)) = floor(88.89) = 88/轮 → 250/88 上取 3 轮打完
+    // dmg = floor(200·120/(120+150)) = floor(88.89) = 88/round → ceil(250/88) = 3 rounds
     let out = settle_battle(120, 80, 1000, &m, &mut rng, 0, &cfg);
     assert!(out.win);
     assert_eq!(out.rounds, 3);
     assert_eq!(out.damage_dealt, 264);
 }
 
-/// 比值口径的平滑性(阻力 #1 根因):attack ≪ defense 时差值口径钳到 1
-/// 磨不死(见超时判负测试),比值口径按比例仍有伤害、有限轮内可胜。
+/// Smoothness of the ratio convention (root cause of friction #1): when
+/// attack ≪ defense the difference convention clamps to 1 and can never
+/// grind the monster down (see the timeout-loss test), while the ratio
+/// convention still deals proportional damage and can win within finite
+/// rounds.
 #[test]
 fn ratio_battle_no_floor_clamp() {
     let mut cfg = SimConfig::default();
@@ -131,15 +140,17 @@ fn ratio_battle_no_floor_clamp() {
     cfg.combat.ratio_k = 200.0;
     let m = monster_of(&cfg, 0); // hp 250, defense 150
     let mut rng = DayRng::new(1, 1, 1);
-    // dmg = floor(200·10/(10+150)) = floor(12.5) = 12/轮 → 250/12 上取 21 轮打完
-    // (差值口径同输入只有 1/轮,250 轮超时判负)
+    // dmg = floor(200·10/(10+150)) = floor(12.5) = 12/round → ceil(250/12) = 21 rounds
+    // (the difference convention with the same inputs deals 1/round and times out at 250 rounds)
     let out = settle_battle(10, 80, 1000, &m, &mut rng, 0, &cfg);
     assert!(out.win);
     assert_eq!(out.rounds, 21);
 }
 
-/// 练级产出面(阻力 #4):p_training 满概率时全分群只练级——金币经验
-/// 入账、升级推进;战斗计数与胜率不动(练级不是战斗,不虚增胜率)。
+/// Training income surface (friction #4): at full p_training all cohorts
+/// only train — gold and XP are booked and levels advance; battle counts and
+/// win rate stay untouched (training is not combat and must not inflate the
+/// win rate).
 #[test]
 fn training_income_booked_not_in_battle() {
     let mut cfg = SimConfig {
@@ -148,7 +159,7 @@ fn training_income_booked_not_in_battle() {
         base_seed: 7,
         ..SimConfig::default()
     };
-    cfg.cohort_weights = [1.0, 0.0, 0.0]; // 全 casual,产出无 whale 倍率,可手算
+    cfg.cohort_weights = [1.0, 0.0, 0.0]; // all casual, no whale output multiplier, hand-computable
     cfg.training = Some(crate::config::TrainingConfig { xp: 200, gold: 30 });
     for c in crate::config::Cohort::ALL {
         let b = cfg.behavior.for_cohort_mut(c);
@@ -163,12 +174,14 @@ fn training_income_booked_not_in_battle() {
     assert_eq!(day1.battles, 0);
     assert_eq!(day1.win_rate, 0.0);
     assert_eq!(day1.gold_earned, 30);
-    // 200 xp:升 1 级(60)后余 140 < xp_needed(2) = floor(60·2^1.3) = 147
+    // 200 xp: one level-up (60) leaves 140 < xp_needed(2) = floor(60·2^1.3) = 147
     assert_eq!(day1.levelups, 1);
 }
 
-/// 确定收入:必中、零浮动、全分群只打副本,单日金币收入 = 会话数 ×
-/// 对应层产出,与种子无关(随机性被关掉后逐玩家可手算)。
+/// Deterministic income: guaranteed hits, zero variance, all cohorts run
+/// dungeons only — single-day gold income = session count × that stratum's
+/// output, independent of the seed (with randomness switched off every
+/// player is hand-computable).
 #[test]
 fn deterministic_income_single_day() {
     let mut cfg = SimConfig {
@@ -183,14 +196,19 @@ fn deterministic_income_single_day() {
         },
         ..SimConfig::default()
     };
-    // 62e1185 起怪物面大幅上调(m_hp 250 / m_defense 150 / tier_growth 1.3):
-    // 默认战士攻 100 在任何层都 dmg=max(100-150·1.3^t,1)=1/轮,清剿轮数
-    // 远超预算,选层退到 0 层也磨不死(超时判负、零收入)。把战士攻提到 300
-    // 恢复「随机性关掉后逐玩家可手算」的确定收入场景:
-    // 选层:第 3 层 dmg=300-⌊150·1.3³⌋=300-329<0→1/轮(549 轮 > 20 预算)
-    // 被跳过;第 2 层 dmg=300-253=47,⌈422/47⌉=9 轮 ≤ 预算,选到第 2 层。
+    // Since 62e1185 the monster surface was raised substantially
+    // (m_hp 250 / m_defense 150 / tier_growth 1.3): the default warrior
+    // attack 100 at any stratum deals dmg = max(100-150·1.3^t,1) = 1/round,
+    // far beyond the round budget, and even falling back to stratum 0 cannot
+    // grind the monster down (timeout loss, zero income). Raising warrior
+    // attack to 300 restores the deterministic-income scenario where
+    // "randomness off means every player is hand-computable":
+    // tier pick: stratum 3 dmg = 300-⌊150·1.3³⌋ = 300-329 < 0 → 1/round
+    // (549 rounds > 20 budget) so it is skipped; stratum 2 dmg = 300-253 = 47,
+    // ⌈422/47⌉ = 9 rounds ≤ budget → stratum 2 is picked.
     cfg.warrior.attack = 300;
-    // 全分群只打副本、会话数固定 1(随机性被关掉后逐玩家可手算)
+    // All cohorts run dungeons only, session count fixed at 1 (randomness
+    // off means every player is hand-computable)
     for c in crate::config::Cohort::ALL {
         let b = cfg.behavior.for_cohort_mut(c);
         b.sessions_int = 1;
@@ -200,15 +218,17 @@ fn deterministic_income_single_day() {
     }
     let m = run(&cfg, 0);
     assert_eq!(m.day1_cohort, 1);
-    // 选层(攻 300 下):第 2 层 9 轮 ≤ 预算,第 3 层起破不了防被跳过
+    // Tier pick (attack 300): stratum 2 at 9 rounds ≤ budget; stratum 3 and
+    // above cannot break defense and are skipped
     let day1 = &m.day_stats[0];
     assert_eq!(day1.battles, 1);
-    assert_eq!(day1.gold_earned, 78); // 40 * 1.4^2 = 78.4 → 78
+    assert_eq!(day1.gold_earned, 78); // 40 * 1.4^2 = 78.4 → 78 (truncated)
     assert_eq!(day1.win_rate, 1.0);
     assert_eq!(m.win_rate, 1.0);
 }
 
-/// 流失机制:把流失概率拉满,第 1 天全活跃、第 2 天全流失。
+/// Churn mechanics: with churn probability maxed out, everyone is active on
+/// day 1 and everyone churns on day 2.
 #[test]
 fn churn_max_probability() {
     let cfg = SimConfig {
@@ -228,7 +248,8 @@ fn churn_max_probability() {
     assert_eq!(m.retention_d3, Some(0.0));
 }
 
-/// 确定性:同配置同 replicate 两次运行,指标完全一致。
+/// Determinism: two runs of the same config and replicate produce fully
+/// identical metrics.
 #[test]
 fn determinism_two_runs_identical() {
     let cfg = SimConfig {
@@ -245,7 +266,8 @@ fn determinism_two_runs_identical() {
     );
 }
 
-/// CRN:A/B 两臂同 replicate 的种子与分群一致(配对比较的前提)。
+/// CRN: both A/B arms at the same replicate share seed and cohorts (the
+/// precondition for paired comparison).
 #[test]
 fn crn_both_arms_same_keys() {
     let base = SimConfig {
@@ -262,9 +284,10 @@ fn crn_both_arms_same_keys() {
     assert_ne!(a.config_hash, b.config_hash);
 }
 
-/// 抽卡 KPI(文档 24 章 R2):2%/50 硬保底下 E[T] 对齐解析解
-/// Σ t·0.98^(t−1)·0.02 + 50·0.98^49 ≈ 31.79;未配置 gacha 时
-/// gacha_pulls_to_hit 为 None(不进 JSON,黄金快照不变)。
+/// Gacha KPI (doc ch. 24 R2): under the 2%/50 hard pity, E[T] aligns with
+/// the analytic solution
+/// Σ t·0.98^(t−1)·0.02 + 50·0.98^49 ≈ 31.79; with gacha unconfigured,
+/// gacha_pulls_to_hit is None (kept out of JSON, golden snapshots unchanged).
 #[test]
 fn gacha_pulls_match_closed_form() {
     let cfg = SimConfig {
@@ -300,7 +323,8 @@ fn gacha_pulls_match_closed_form() {
     assert!(run(&plain, 0).gacha_pulls_to_hit.is_none());
 }
 
-/// 硬保底方向:保底越近 E[T] 越小(10 抽保底 ≈ 9.15 < 50 抽保底 ≈ 31.79)。
+/// Hard pity direction: the nearer the pity, the smaller E[T]
+/// (10-pull pity ≈ 9.15 < 50-pull pity ≈ 31.79).
 #[test]
 fn gacha_hard_pity_reduces_pulls() {
     let base = SimConfig {
@@ -326,8 +350,9 @@ fn gacha_hard_pity_reduces_pulls() {
     assert!((eb - 9.15).abs() < 1.0, "10 抽保底 E[T] ≈ 9.15,实测 {eb}");
 }
 
-/// 保底参数不进 RNG 键(CRN):只改 pity_hard 的 A/B 臂,日统计与
-/// 分群逐位一致(键未挪),仅抽卡 KPI 不同。
+/// Pity parameters do not enter RNG keys (CRN): an A/B arm changing only
+/// pity_hard has bit-identical day stats and cohorts (keys unmoved); only
+/// the gacha KPI differs.
 #[test]
 fn gacha_pity_change_keeps_keys() {
     let base = SimConfig {
@@ -361,9 +386,11 @@ fn gacha_pity_change_keeps_keys() {
     );
 }
 
-/// 定轨语义接入主仿真:featured 会话按「命中所定目标」结束,50/50 且
-/// guarantee=1 时每会话平均约 2 次 5★(E[#5★]=1/0.5),故人均抽数与人均
-/// 5★ 命中数相对无定轨臂同步翻倍;定轨臂最坏 2×50=100 抽。
+/// Featured-path semantics wired into the main simulation: featured sessions
+/// end on "hitting the chosen target"; at 50/50 with guarantee=1 each session
+/// averages about 2 5★ (E[#5★] = 1/0.5), so per-capita pulls and per-capita
+/// 5★ hits both scale ×1.5 relative to the non-featured arm (E[#5★] = 0.5×1 +
+/// 0.5×2 = 1.5); the featured arm's worst case is 2×50 = 100 pulls.
 #[test]
 fn gacha_featured_layer_controls_main_sim() {
     struct Probe {
@@ -401,11 +428,12 @@ fn gacha_featured_layer_controls_main_sim() {
     let mut feat_probe = Probe { pulls: 0, hits: 0 };
     run_with_day_hook(&featured, 7, &mut feat_probe);
 
-    // 无定轨臂:每会话恰 1 次 5★。
+    // Non-featured arm: exactly one 5★ per session.
     assert_eq!(plain_probe.hits, 2000, "无定轨每会话恰 1 次 5★");
 
-    // 定轨臂 50/50 + guarantee=1:E[#5★] = 0.5×1 + 0.5×2 = 1.5(首次命中
-    // 即止,否则下一次必为目标),故抽数与命中数同约为无定轨臂的 1.5 倍。
+    // Featured arm 50/50 + guarantee=1: E[#5★] = 0.5×1 + 0.5×2 = 1.5 (session
+    // ends on the first target hit; otherwise the next 5★ is guaranteed to be
+    // the target), so pulls and hits are both ≈1.5× the non-featured arm.
     let hit_ratio = feat_probe.hits as f64 / plain_probe.hits as f64;
     assert!(
         (hit_ratio - 1.5).abs() < 0.1,
@@ -423,7 +451,8 @@ fn gacha_featured_layer_controls_main_sim() {
     );
 }
 
-/// A/B 方向:攻击大幅提升 → 金币产出严格增加(CRN 配对下逐 replicate 同向)。
+/// A/B direction: a large attack boost → gold income strictly increases
+/// (per-replicate same direction under CRN pairing).
 #[test]
 fn ab_attack_up_income_up() {
     let base = SimConfig {
@@ -445,8 +474,9 @@ fn ab_attack_up_income_up() {
     }
 }
 
-/// 公式槽接入执行循环(文档 07 章):只改配置里的公式、不改代码,
-/// 实验行为随之改变——升级更便宜 → 升级数严格更多、期末等级更高。
+/// Formula slots wired into the execution loop (doc ch. 07): changing only
+/// the config's formula, no code, changes experiment behavior — a cheaper
+/// upgrade formula → strictly more level-ups and a higher final level.
 #[test]
 fn custom_formula_changes_behavior() {
     let base = SimConfig {
@@ -477,12 +507,15 @@ fn custom_formula_changes_behavior() {
     assert!(mean_level(&b) > mean_level(&a));
 }
 
-/// 金币守恒(文档 19 章测试面补强):经济面恰好三个流——战斗产出、
-/// 练级产出、升级消耗,每处记账与 actor.gold 增减同源(world 初始化
-/// gold = 0,期初存量为 0)。零流失下逐日闭合:
-/// supply(d) − supply(d−1) = earned(d) − spent(d)。
-/// 流失携金离场不记账,守恒式以 new_churned == 0 为前提;未来若要求
-/// 流失口径入账,先给 DayStat 加字段再放宽本测试。
+/// Gold conservation (doc ch. 19 test-surface hardening): the economy has
+/// exactly three flows — combat output, training output, upgrade spending —
+/// and every booking shares its source with actor.gold changes (world
+/// initialization gold = 0, opening supply 0). With zero churn it closes
+/// daily:
+/// supply(d) − supply(d−1) = earned(d) − spent(d).
+/// Churned actors leave with their gold unbooked, so the conservation
+/// identity assumes new_churned == 0; if churned gold must enter the books
+/// later, add a DayStat field first, then loosen this test.
 #[test]
 fn gold_conservation_zero_churn_daily() {
     let mut cfg = SimConfig {
@@ -494,7 +527,7 @@ fn gold_conservation_zero_churn_daily() {
     cfg.churn.p_stall = 0.0;
     let m = run(&cfg, 0);
 
-    let mut prev = 0i64; // 期初存量
+    let mut prev = 0i64; // opening supply
     for d in &m.day_stats {
         assert_eq!(d.new_churned, 0, "day {}: 前提是零流失", d.day);
         assert_eq!(
@@ -509,18 +542,21 @@ fn gold_conservation_zero_churn_daily() {
         );
         prev = d.gold_supply;
     }
-    // 汇总面同闭合
+    // The aggregate surface closes the same way
     let earned: u64 = m.day_stats.iter().map(|d| d.gold_earned).sum();
     let spent: u64 = m.day_stats.iter().map(|d| d.gold_spent).sum();
     assert_eq!(earned, m.gold_earned_total);
     assert_eq!(spent, m.gold_spent_total);
-    // 两个方向都真实发生,防止恒等式在全 0 下空转
+    // Both directions must actually happen, so the identity cannot pass
+    // vacuously on all zeros
     assert!(m.gold_earned_total > 0);
     assert!(m.gold_spent_total > 0);
 }
 
-/// 调度面快照契约(方向项定义草案 §2 方案 A 的代码侧锚):
-/// 每类事件恰好一个订阅系统,且事件全集无遗漏(sim.rs:102 调度不变量)。
+/// Scheduling-surface snapshot contract (code-side anchor for option A of
+/// draft §2 in the direction-items definition): exactly one subscribing
+/// system per event kind, and no event kind left uncovered (the sim.rs:102
+/// dispatch invariant).
 #[test]
 fn system_registry_matches_dispatch_contract() {
     let reg = system_registry(&SimConfig::default(), 0);
@@ -536,7 +572,8 @@ fn system_registry_matches_dispatch_contract() {
             "MVP 中每类事件恰好有一个订阅系统:{name} 订阅了 {events:?}"
         );
     }
-    // 事件全集恰好被覆盖一次:漏登记或重复订阅都会在这里红
+    // The event set is covered exactly once: a missing registration or a
+    // duplicate subscription turns this red
     let mut subscribed: Vec<&str> = reg.iter().flat_map(|(_, e)| e.iter().copied()).collect();
     subscribed.sort_unstable();
     subscribed.dedup();
@@ -547,10 +584,12 @@ fn system_registry_matches_dispatch_contract() {
     );
 }
 
-/// 掉落结算(docs/loot-settlement-design.md):`Purpose::Loot` 是独立键
-/// 维度——仅 loot 配置不同的 A/B 两臂,金币 / 战斗路径逐位相同(经验型
-/// 掉落只抬战力);金币型掉落按预期抬高产出并给出 `loot_gold_per_player`
-/// 切片指标,未配置时无值且可用性预检报「未配置」。
+/// Loot settlement (docs/loot-settlement-design.md): `Purpose::Loot` is an
+/// independent key dimension — A/B arms differing only in loot config have
+/// bit-identical gold / combat paths (XP-type loot only raises power);
+/// gold-type loot raises income as expected and provides the
+/// `loot_gold_per_player` slice metric, which is absent when unconfigured
+/// and whose availability precheck reports "not configured".
 #[test]
 fn loot_settlement_crn_isolation() {
     fn loot_cfg(gold: i64, xp: i64) -> crate::config::LootConfig {
@@ -570,14 +609,19 @@ fn loot_settlement_crn_isolation() {
                 .collect(),
         }
     }
-    // 62e1185 起怪物面大幅上调(m_hp 250 / m_defense 150 / tier_growth 1.3):
-    // 默认战士攻 100 在任何层 dmg=max(100-150·1.3^t,1)=1/轮,清剿轮数远超
-    // 预算,选层退到 0 层仍超时判负——战斗全负 → 掉落永不结算,XP 臂与基线
-    // 逐位相同(「经验掉落应抬升战力」断言失效)。把战士攻提到 250 使基线
-    // 落在「可胜、掉落会结算」档位:tier 1 dmg=250-195=55,⌈325/55⌉=6 轮 ≤
-    // 预算,门②承伤 0.85·128·6≈653 ≤ 800 通过;tier 2 门② 0.85·190·9≈1454
-    // > 800 被挡,基线选 tier 1;+50xp 臂战力抬升后选层更高(胜率本种子下
-    // 微降 0.9841 vs 0.9861),整组方向断言成立。
+    // Since 62e1185 the monster surface was raised substantially
+    // (m_hp 250 / m_defense 150 / tier_growth 1.3): the default warrior
+    // attack 100 at any stratum deals dmg = max(100-150·1.3^t,1) = 1/round,
+    // far beyond the round budget, and even falling back to stratum 0 times
+    // out — every battle lost → loot never settles, and the XP arm would be
+    // bit-identical to the baseline (breaking the "XP loot should raise
+    // power" assertion). Raising warrior attack to 250 puts the baseline in
+    // the "winnable, loot settles" band: tier 1 dmg = 250-195 = 55,
+    // ⌈325/55⌉ = 6 rounds ≤ budget, gate ② damage-taken 0.85·128·6 ≈ 653
+    // ≤ 800 passes; tier 2 gate ② 0.85·190·9 ≈ 1454 > 800 is blocked, so the
+    // baseline picks tier 1; the +50xp arm gains power and picks a higher
+    // stratum (win rate dips slightly on this seed, 0.9841 vs 0.9861), and
+    // the whole group of directional assertions holds.
     let base = SimConfig {
         players: 200,
         days: 5,
@@ -589,10 +633,13 @@ fn loot_settlement_crn_isolation() {
     };
     let a = run(&base, 0);
 
-    // 键维度隔离(rng 层,逐位):插入 Purpose::Loot 抽取不得扰动任何
-    // 其他 purpose 的取值序列——计数器按 purpose 分立(counters 数组),
-    // 这是 CRN 成立的机制本体。端到端面允许合法发散:经验抬升战力 →
-    // 同键随机数下胜负阈值位移 → 金币随之变化,是玩法反馈环而非串扰。
+    // Key-dimension isolation (rng layer, bit-exact): inserting a
+    // Purpose::Loot draw must not disturb any other purpose's value
+    // sequence — counters are separate per purpose (the counters array),
+    // which is the very mechanism CRN rests on. The end-to-end surface is
+    // allowed to legitimately diverge: XP raises power → with the same keyed
+    // random values the win thresholds shift → gold follows — a gameplay
+    // feedback loop, not crosstalk.
     {
         let mut r0 = crate::rng::DayRng::new(7, 1, 1);
         let combat_before: Vec<u64> = (0..3)
@@ -609,7 +656,8 @@ fn loot_settlement_crn_isolation() {
         assert_eq!(churn_before, churn_after, "Loot 抽取不得扰动流失流");
     }
 
-    // 经验型掉落:战力抬升、升级与产出同向(确定性种子下恒成立)
+    // XP-type loot: power rises, level-ups and income move in the same
+    // direction (holds always on a deterministic seed)
     let mut armed_xp = base.clone();
     armed_xp.loot = Some(loot_cfg(0, 50));
     let b = run(&armed_xp, 0);
@@ -617,24 +665,28 @@ fn loot_settlement_crn_isolation() {
         b.power_snapshots.last().unwrap().p50 > a.power_snapshots.last().unwrap().p50,
         "经验掉落应抬升期末战力"
     );
-    // 直接机械效应:更多经验严格更多升级(确定性种子下恒成立)
+    // Direct mechanical effect: more XP → strictly more level-ups (holds
+    // always on a deterministic seed)
     let levelups =
         |m: &crate::metrics::RunMetrics| m.day_stats.iter().map(|d| d.levelups).sum::<u64>();
     assert!(levelups(&b) > levelups(&a), "经验掉落应产生更多升级");
-    // 胜率不设方向断言:pick_tier 按战力自选更高层,变强后打更难的怪,
-    // 胜率可升可降(本种子下微降);人均产出随单胜金币抬层不减
+    // No directional assertion on win rate: pick_tier self-selects higher
+    // strata as power grows, so stronger players fight harder monsters and
+    // win rate can go either way (slightly down on this seed); per-capita
+    // income does not drop since per-win gold scales with the stratum
     assert!(
         b.gold_earned_total >= a.gold_earned_total,
         "更高层的胜利金币不应降低产出"
     );
-    // 金币切片只计金币掉落:纯经验奖励下指标不出现(切片口径非战斗口径)
+    // The gold slice counts gold drops only: with pure-XP rewards the metric
+    // must not appear (the slice's convention is not the combat one)
     assert!(
         b.loot_gold_per_player.is_none(),
         "纯经验掉落不得产生金币切片:{:?}",
         b.loot_gold_per_player
     );
 
-    // 金币型掉落:产出抬高 + 切片指标有值
+    // Gold-type loot: income rises + the slice metric carries a value
     let mut armed_gold = base.clone();
     armed_gold.loot = Some(loot_cfg(10, 0));
     let c = run(&armed_gold, 0);
@@ -646,7 +698,8 @@ fn loot_settlement_crn_isolation() {
     assert!(per_player > 0.0, "人均掉落金币应非负:{per_player}");
     assert!(a.loot_gold_per_player.is_none(), "未配置不得有该指标");
 
-    // 指标可用性预检(审核整改 P1-5 机制)+ extract 链
+    // Metric availability precheck (audit-remediation P1-5 mechanism) +
+    // extract chain
     let key = crate::experiment::MetricKey::LootGoldPerPlayer;
     assert!(key.unavailable_reason(&armed_gold).is_none());
     assert!(

@@ -1,8 +1,10 @@
-//! 战斗与副本配置域:角色三维、伤害口径(difference / ratio)、怪物层表。
+//! Combat and dungeon config domain: the three character stats, the damage
+//! convention (difference / ratio), and the monster tier table.
 
 use serde::{Deserialize, Serialize};
 
-/// 初始角色数值(文档 03 章 Model 示例的 warrior 实体;attack 即 A/B 的被扫参数)。
+/// Initial character stats (the warrior entity from the doc ch. 03 Model
+/// example; attack is the parameter swept in A/B).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WarriorConfig {
@@ -12,9 +14,11 @@ pub struct WarriorConfig {
 }
 
 impl Default for WarriorConfig {
-    /// 必须与 `SimConfig::default()` 同源。derive(Default) 给的是全零,而本节按
-    /// 「部分覆盖小节、其余字段回退默认」的契约加载——全零会让 YAML 只写
-    /// `model.warrior.attack` 时 defense / hp 静默归零(单点无敌)。
+    /// Must share its source of truth with `SimConfig::default()`.
+    /// derive(Default) gives all zeros, but this section loads under the
+    /// "partial override section, remaining fields fall back to defaults"
+    /// contract — all zeros would silently zero defense / hp when YAML only
+    /// sets `model.warrior.attack` (one-point invincibility).
     fn default() -> Self {
         Self {
             attack: 100,
@@ -24,11 +28,14 @@ impl Default for WarriorConfig {
     }
 }
 
-/// 战斗伤害口径(文档 21 阻力 #1)。
+/// Combat damage convention (doc ch. 21 friction #1).
 ///
-/// `difference`(缺省):`dmg = attack − defense + var`,下限 1——攻击远小于
-/// 防御时钳到 1;`ratio`:`dmg = ratio_k·attack/(attack + defense) + var`,
-/// 弱打强时伤害按比例平滑趋小、不钳底(外部比值公式可直抄,无需等效换算)。
+/// `difference` (default): `dmg = attack − defense + var`, floored at 1 —
+/// clamped to 1 when attack is far below defense; `ratio`:
+/// `dmg = ratio_k·attack/(attack + defense) + var`, where a weaker attacker
+/// against a stronger defender sees damage taper proportionally with no
+/// floor (an external ratio formula can be copied verbatim, with no
+/// equivalent conversion needed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DamageModel {
@@ -36,29 +43,33 @@ pub enum DamageModel {
     Ratio,
 }
 
-/// 战斗数值常量(本档不随参数变化)。
+/// Combat numeric constants (not swept in this profile).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CombatConfig {
-    /// 玩家命中概率
+    /// Player hit probability
     pub p_hit: f64,
-    /// 怪物命中概率
+    /// Monster hit probability
     pub p_hit_monster: f64,
-    /// 伤害浮动半宽:damage ± dmg_var
+    /// Damage jitter half-width: damage ± dmg_var
     pub dmg_var: i64,
-    /// 最大轮数(超过判负;对应 rng::MAX_ROUND_SLOTS)
+    /// Max rounds (over this is a loss; corresponds to rng::MAX_ROUND_SLOTS)
     pub max_rounds: u32,
-    /// 伤害口径:缺省 difference(旧配置不静默改语义,显式给出才切换)
+    /// Damage convention: defaults to difference (old configs never change
+    /// semantics silently; an explicit value is required to switch)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub damage_model: Option<DamageModel>,
-    /// 比值口径比例参数:dmg = ratio_k·attack/(attack+defense)。
-    /// 注册表数值参数(可 sweep);仅 ratio 口径下生效,显式给出而口径未切
-    /// 时 validate 报错(防扫死参数)
+    /// Ratio-convention proportionality parameter:
+    /// dmg = ratio_k·attack/(attack+defense).
+    /// Registry numeric parameter (sweepable); only takes effect under the
+    /// ratio convention, and validate errors when it is provided without
+    /// switching the convention (guards against sweeping a dead parameter)
     #[serde(skip_serializing_if = "ratio_k_is_default")]
     pub ratio_k: f64,
 }
 
-/// ratio_k 缺省值 1.0 不进 canonical JSON(旧配置 config_hash 不变)。
+/// The ratio_k default 1.0 stays out of canonical JSON (so old configs keep
+/// their config_hash).
 fn ratio_k_is_default(v: &f64) -> bool {
     *v == 1.0
 }
@@ -76,10 +87,13 @@ impl Default for CombatConfig {
     }
 }
 
-/// 逐层怪物数值一行(`tier_table` 模式,文档 21 章:逐层显式数组)。
+/// One row of per-tier monster stats (`tier_table` mode, doc ch. 21:
+/// explicit per-tier array).
 ///
-/// `gold / xp` 缺省时该层产出回退几何阶梯(第 0 层 × 各自增长率),
-/// 便于只显式表达三维数值形状、产出仍走锚点几何。
+/// When `gold / xp` are missing, that tier's output falls back to the
+/// geometric ladder (tier 0 × the respective growth rate) — convenient for
+/// expressing just the three-dimensional stat shapes while output still
+/// follows the anchor geometry.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct TierRow {
     pub hp: i64,
@@ -91,30 +105,33 @@ pub struct TierRow {
     pub xp: Option<i64>,
 }
 
-/// 怪物 / 副本层数常量。
+/// Monster / dungeon tier constants.
 ///
-/// 数值形状二选一:逐层显式表(`tier_table`,给出时覆盖几何推导)或
-/// 第 0 层 × 增长率几何推导;产出(gold / xp)增长率各自独立
-/// (文档 21 阻力 #2/#3:奖金与经验曲线增速不同,三维形状可旋转)。
+/// The stat shape is one of two: an explicit per-tier table (`tier_table`,
+/// which overrides the geometric derivation when given) or a geometric
+/// derivation of tier 0 × growth rate; the payout (gold / xp) growth rates
+/// are independent (doc ch. 21 friction #2/#3: reward and xp curves grow at
+/// different rates, and the three-dimensional shape is rotatable).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(from = "DungeonConfigRaw")]
 pub struct DungeonConfig {
-    /// 层数(0 起)
+    /// Tier count (starting at 0)
     pub tiers: u32,
-    /// 第 0 层怪物:hp / attack / defense
+    /// Tier-0 monster: hp / attack / defense
     pub m_hp: i64,
     pub m_attack: i64,
     pub m_defense: i64,
-    /// 每层成长倍率(hp / attack / defense 同倍率)
+    /// Per-tier growth multiplier (same multiplier for hp / attack / defense)
     pub tier_growth: f64,
-    /// 第 0 层产出:gold / xp(随层数按各自增长率增长)
+    /// Tier-0 payout: gold / xp (grows per tier by its own growth rate)
     pub reward_gold: i64,
     pub reward_xp: i64,
-    /// 金币逐层增长率
+    /// Gold per-tier growth rate
     pub reward_gold_growth: f64,
-    /// 经验逐层增长率
+    /// Xp per-tier growth rate
     pub reward_xp_growth: f64,
-    /// 逐层显式表(长度必须等于 tiers;`validate` 把关)
+    /// Explicit per-tier table (length must equal tiers; enforced by
+    /// `validate`)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tier_table: Option<Vec<TierRow>>,
 }
@@ -124,8 +141,11 @@ impl Default for DungeonConfig {
         Self {
             tiers: 8,
             m_hp: 250,
-            // 怪物攻防显著高于玩家初始值:低练度打不过、练级成长后逐层解锁——
-            // 胜率随初始攻击呈「上升→平台→饱和」梯度,而非 0/100 双峰
+            // Monster attack/defense noticeably above the player's initial
+            // values: low progression cannot clear it, and tiers unlock one
+            // by one as the player levels up — win rate vs initial attack
+            // forms a "rise → plateau → saturation" gradient, not a 0/100
+            // bimodal split
             m_attack: 160,
             m_defense: 150,
             tier_growth: 1.3,
@@ -138,9 +158,10 @@ impl Default for DungeonConfig {
     }
 }
 
-/// 反序列化中间形态:承接遗留字段 `reward_growth`(拆分前 gold / xp 共用
-/// 一档增长率)。旧配置载入语义不变(同时作用于两个新字段);新字段显式
-/// 给出时优先于遗留字段。
+/// Deserialization intermediate: carries the legacy field `reward_growth`
+/// (before the split, gold / xp shared one growth rate). Old configs load
+/// with unchanged semantics (applied to both new fields); explicit new
+/// fields take precedence over the legacy field.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 struct DungeonConfigRaw {

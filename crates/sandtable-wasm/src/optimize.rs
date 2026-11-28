@@ -1,22 +1,28 @@
-//! 寻优域(web 绑定):预算上限 + 进化寻优 + 随机森林代理(native/wasm 入口成对)。
+//! Optimization domain (web bindings): budget cap + evolutionary
+//! optimization + random-forest surrogate (native/wasm entry pairs).
 
 use wasm_bindgen::prelude::*;
 
-// 显式 use 优先于 prelude 的 glob(wasm-bindgen 会导出 core 别名,须显式声明遮蔽回核心 crate)
+// Explicit use wins over the prelude glob (wasm-bindgen exports a core alias; declare it explicitly to shadow back to the core crate)
 use sandtable_core as core;
 use serde_json::json;
 
 use crate::sweep::{MAX_SWEEP_SIMS, MAX_SWEEP_SIM_SCALE};
 
-/// Web 寻优预算:种群 × (代数 + 1) × replicates ≤ 200 次仿真(与扫描同账)。
-/// 寻优是内核单次调用、无候选级中断边界,超预算直接拒绝,不冻住浏览器。
+/// Web optimization budget: population × (generations + 1) × replicates
+/// ≤ 200 simulations (same ledger as the sweep). Optimization is one kernel
+/// call with no candidate-level interruption boundary — anything over budget
+/// is rejected outright so the browser never freezes.
 pub const MAX_OPTIMIZE_SIMS: u64 = MAX_SWEEP_SIMS;
 
-/// 进化寻优(native 纯函数):读 scenario + model + optimize 三节实验文件,
-/// [`core::optimize::optimize`] 单次调用跑完整个 种群 × 代 寻优(与 CLI
-/// `optimize` 同源),返回 spec / evaluated / total_sims / best / best_fitness /
-/// history / all / front0(CLI opt.json 同构)。evolutionary = 字典序适应度,
-/// pareto = 约束感知非支配排序;超出 Web 预算时 Err。
+/// Evolutionary optimization (native pure function): reads the
+/// scenario + model + optimize experiment file; a single
+/// [`core::optimize::optimize`] call runs the whole population × generation
+/// optimization (same source as the CLI `optimize`) and returns spec /
+/// evaluated / total_sims / best / best_fitness / history / all / front0
+/// (isomorphic to the CLI opt.json). evolutionary = lexicographic fitness;
+/// pareto = constraint-aware non-dominated sorting. Err when over the web
+/// budget.
 pub fn optimize_native(yaml: &str) -> Result<serde_json::Value, String> {
     let (cfg, spec) =
         core::scenario::load_optimize_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -37,7 +43,7 @@ pub fn optimize_native(yaml: &str) -> Result<serde_json::Value, String> {
     serde_json::to_value(result).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 进化寻优(wasm 入口):JSON 字符串,形状同 [`optimize_native`]。
+/// Evolutionary optimization (wasm entry): JSON string, same shape as [`optimize_native`].
 #[wasm_bindgen]
 pub fn optimize(yaml: &str) -> Result<JsValue, JsValue> {
     let v = optimize_native(yaml).map_err(|e| JsValue::from_str(&e))?;
@@ -46,10 +52,12 @@ pub fn optimize(yaml: &str) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// 代理训练(native 纯函数):已跑候选结果 → 随机森林(与 CLI `surrogate
-/// train` 同源)。零额外仿真;代理只读 sweep 产物,不进仿真路径(文档 09 章
-/// 红线)。返回训练账(trained / excluded,内核过滤口径)+ 特征重要性 +
-/// 模型全量 JSON(`model` 原样,预测时回传)。
+/// Surrogate training (native pure function): already-run candidate results
+/// → random forest (same source as the CLI `surrogate train`). Zero extra
+/// simulations; the surrogate only reads sweep artifacts and never enters
+/// the simulation path (a doc ch. 09 hard rule). Returns the training ledger
+/// (trained / excluded, kernel filtering convention) + feature importance +
+/// the full model JSON (`model` verbatim, passed back at predict time).
 pub fn surrogate_train_native(
     results_json: &str,
     metric: &str,
@@ -85,7 +93,7 @@ pub fn surrogate_train_native(
     }))
 }
 
-/// 代理训练(wasm 入口):JSON 字符串,形状同 [`surrogate_train_native`]。
+/// Surrogate training (wasm entry): JSON string, same shape as [`surrogate_train_native`].
 #[wasm_bindgen]
 pub fn surrogate_train(
     results_json: &str,
@@ -109,17 +117,21 @@ pub fn surrogate_train(
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// 代理预测(native 纯函数):模型 JSON + 参数点 → 森林均值 + 树间分歧
-/// 包络(内核 [`core::surrogate::SurrogatePrediction`])。**树间分歧是描述性
-/// 散布(全部树各自预测的 min/max),不是统计置信区间**——字段名不带
-/// ci/confidence/interval,前端不得画成置信带;置信带只在内核逐日聚合输出上。
+/// Surrogate prediction (native pure function): model JSON + parameter
+/// point → forest mean + cross-tree disagreement envelope (kernel
+/// [`core::surrogate::SurrogatePrediction`]). **Cross-tree disagreement is
+/// descriptive spread (min/max over every tree's own prediction), not a
+/// statistical confidence interval** — the field names carry no
+/// ci/confidence/interval and the frontend must not draw them as a
+/// confidence band; confidence bands exist only on the kernel's per-day
+/// aggregated output.
 pub fn surrogate_predict_native(
     model_json: &str,
     params_json: &str,
 ) -> Result<serde_json::Value, String> {
     let model: core::surrogate::RandomForest =
         serde_json::from_str(model_json).map_err(|e| format!("参数错误: 代理模型解析失败: {e}"))?;
-    // model.json 是外部输入面:回读先校验(特征下标越界会在预测时 panic)
+    // model.json is an external input surface: validate on read-back (an out-of-range feature index would panic at predict time)
     model.validate().map_err(|e| format!("参数错误: {e}"))?;
     let params: std::collections::BTreeMap<String, f64> =
         serde_json::from_str(params_json).map_err(|e| format!("参数错误: 参数点解析失败: {e}"))?;
@@ -135,7 +147,7 @@ pub fn surrogate_predict_native(
     }))
 }
 
-/// 代理预测(wasm 入口):JSON 字符串,形状同 [`surrogate_predict_native`]。
+/// Surrogate prediction (wasm entry): JSON string, same shape as [`surrogate_predict_native`].
 #[wasm_bindgen]
 pub fn surrogate_predict(model_json: &str, params_json: &str) -> Result<JsValue, JsValue> {
     let v = surrogate_predict_native(model_json, params_json).map_err(|e| JsValue::from_str(&e))?;

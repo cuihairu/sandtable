@@ -1,40 +1,50 @@
-//! 结果面:逐代统计 GenerationStats 与整体 OptimResult(含前沿代表点)。
+//! Result surface: per-generation GenerationStats and the overall
+//! OptimResult (including the front representative point).
 
 use super::fitness::Fitness;
 use super::spec::OptimSpec;
 use crate::sweep::CandidateResult;
 use serde::Serialize;
 
-/// 逐代统计(收敛信号;population 级,不是子代批)。
+/// Per-generation statistics (convergence signal; population level, not the
+/// offspring batch).
 #[derive(Debug, Clone, Serialize)]
 pub struct GenerationStats {
-    /// 0 = 初始种群
+    /// 0 = initial population
     pub generation: u32,
-    /// 本代实际新评的候选数(初始 = population,之后 = population − elite)
+    /// Candidates actually newly evaluated this generation (initial =
+    /// population, afterwards = population − elite)
     pub evaluated: usize,
-    /// 当前种群中全部 hard 约束 pass 的个体数
+    /// Individuals in the current population passing all hard constraints
     pub feasible: usize,
-    /// 当前种群最优适应度
+    /// Best fitness in the current population
     pub best: Fitness,
-    /// 最优层(hard_pass 最大层)前沿 0 的规模;evolutionary 模式恒 0
+    /// Front-0 size of the best stratum (largest hard_pass); always 0 in
+    /// evolutionary mode
     pub front0: usize,
 }
 
-/// 寻优结果:全历史最优 + 逐代统计 + 成本账。
+/// Optimization result: all-history best + per-generation statistics + cost
+/// accounting.
 #[derive(Debug, Clone, Serialize)]
 pub struct OptimResult {
     pub spec: OptimSpec,
-    /// 全历史最优候选(适应度同分保先到);None 仅当全部候选配置错误。
-    /// pareto 模式 = 前沿 0 中拥挤距离最大者(代表点)
+    /// All-history best candidate (ties on fitness keep the first found);
+    /// None only when every candidate is a config error.
+    /// Pareto mode = the point with the largest crowding distance on front 0
+    /// (the representative point)
     pub best: Option<CandidateResult>,
     pub best_fitness: Option<Fitness>,
     pub history: Vec<GenerationStats>,
-    /// 全历史评估候选(按评估序:初始种群 + 各代子代;精英不重评不重复)
+    /// All evaluated candidates in evaluation order (initial population +
+    /// each generation's offspring; elites not re-evaluated or duplicated)
     pub all: Vec<CandidateResult>,
-    /// 实际评估的候选数(= population + generations × (population − elite))
+    /// Candidates actually evaluated (= population + generations ×
+    /// (population − elite))
     pub evaluated: usize,
-    /// 总仿真数 = evaluated × replicates(成本账回显)
+    /// Total simulations = evaluated × replicates (cost-accounting echo)
     pub total_sims: usize,
-    /// 末代最优层的前沿 0(全部非支配解,按拥挤距离降序);evolutionary 模式空
+    /// Front 0 of the best stratum in the final generation (all non-dominated
+    /// solutions, descending by crowding distance); empty in evolutionary mode
     pub front0: Vec<CandidateResult>,
 }

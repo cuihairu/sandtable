@@ -1,12 +1,15 @@
-//! Arrow RecordBatch 构建(文档 09 章:数据契约)。
+//! Arrow RecordBatch construction (doc ch. 09: data contract).
 //!
-//! CSV / JSON 的列名、列序、类型自 MVP 起就按"可直接映射为 Arrow
-//! RecordBatch"设计;本模块把同一份 [`RunMetrics`] 映射为三个批次:
-//! `day_stats` / `power_snapshots` / `cohort`,列与 [`super::day_csv`]
-//! 的表头一一对应——**换包装,不改语义**,已有消费者不破坏。
+//! Since the MVP, CSV / JSON column names, column order, and types have been
+//! designed as "directly mappable to an Arrow RecordBatch"; this module maps
+//! the same [`RunMetrics`] into three batches: `day_stats` /
+//! `power_snapshots` / `cohort`, with columns matching the
+//! [`super::day_csv`] headers one for one — **new wrapper, same semantics**,
+//! so existing consumers stay intact.
 //!
-//! core 只产出 RecordBatch,不做文件 I/O(平台边界,文档 04 章);
-//! Parquet 载体在 CLI(`sandtable-cli` 的 `parquet` feature)。
+//! core only produces RecordBatches and does no file I/O (platform boundary,
+//! doc ch. 04); the Parquet carrier lives in the CLI (the `parquet` feature
+//! of `sandtable-cli`).
 
 use std::sync::Arc;
 
@@ -20,9 +23,10 @@ use crate::metrics::RunMetrics;
 
 pub type ArrowResult<T> = Result<T, ArrowError>;
 
-/// 从 (列名, 类型, 可空) 表构建 Schema。
-/// 列的可空性必须与数据一致:day 1 的 inflation 无定义记 `None`,
-/// 该列必须声明可空,否则 `RecordBatch::try_new` 会拒绝含空值的批次。
+/// Builds a Schema from a (column name, type, nullable) table.
+/// Nullability must agree with the data: day 1's inflation is undefined and
+/// recorded as `None`, so the column must be declared nullable — otherwise
+/// `RecordBatch::try_new` rejects a batch containing nulls.
 fn schema_of(fields: &[(&str, DataType, bool)]) -> Arc<Schema> {
     Arc::new(Schema::new(
         fields
@@ -32,7 +36,8 @@ fn schema_of(fields: &[(&str, DataType, bool)]) -> Arc<Schema> {
     ))
 }
 
-/// 日序列批次(列名 / 列序 / 类型与 [`super::day_csv`] 表头一致)。
+/// Day-series batch (column names / order / types match the
+/// [`super::day_csv`] header).
 pub fn day_stats_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
     let schema = schema_of(&[
         ("day", DataType::UInt32, false),
@@ -47,7 +52,8 @@ pub fn day_stats_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
         ("gold_spent", DataType::UInt64, false),
         ("sink_ratio", DataType::Float64, false),
         ("gold_supply", DataType::Int64, false),
-        // I-008 / ST-AUD-08:day 1 无 G(d−1),inflation 为 None → 列可空。
+        // I-008 / ST-AUD-08: day 1 has no G(d−1), inflation is None →
+        // nullable column.
         ("inflation", DataType::Float64, true),
         ("income_per_active", DataType::Float64, false),
         ("spending_per_active", DataType::Float64, false),
@@ -114,7 +120,7 @@ pub fn day_stats_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
     RecordBatch::try_new(schema, cols)
 }
 
-/// 快照日 Power 分布批次。
+/// Snapshot-day Power distribution batch.
 pub fn power_snapshots_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
     let schema = schema_of(&[
         ("day", DataType::UInt32, false),
@@ -143,7 +149,7 @@ pub fn power_snapshots_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
     RecordBatch::try_new(schema, cols)
 }
 
-/// 期末 cohort 切片批次。
+/// End-of-run cohort slice batch.
 pub fn cohort_batch(m: &RunMetrics) -> ArrowResult<RecordBatch> {
     let schema = schema_of(&[
         ("cohort", DataType::Utf8, false),
@@ -190,7 +196,8 @@ mod tests {
         crate::sim::run(&cfg, 0)
     }
 
-    /// 数据契约(文档 09 章):Arrow 批次的列名与列序必须与 CSV 表头一致。
+    /// Data contract (doc ch. 09): Arrow batch column names and order must
+    /// match the CSV header.
     #[test]
     fn arrow_day_columns_match_csv() {
         let m = small_run();
@@ -248,7 +255,7 @@ mod tests {
         for (i, c) in m.cohort_stats.iter().enumerate() {
             assert_eq!(names.value(i), c.cohort);
         }
-        // 列契约:类型与可空性
+        // Column contract: types and nullability
         assert_eq!(ps.schema().field(0).data_type(), &DataType::UInt32);
         assert!(!cohort.schema().field(0).is_nullable());
     }

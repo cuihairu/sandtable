@@ -1,21 +1,29 @@
-//! 仿真事件类型(宏观层):`SimEvent` 三类事件 + 调度面快照用的 `EventKind`。
-//! 事件清单与订阅面同源登记:新增 SimEvent 变体必须同步补 EventKind 与
-//! probe_event 的 match 臂,否则编译失败——清单漏登记不可能静默。
-/// 仿真事件(宏观层)。三类事件各有唯一订阅系统。
+//! Simulation event types (macro layer): `SimEvent`'s events plus `EventKind`
+//! for schedule-surface snapshots. The event inventory and the subscription
+//! surface are registered from one source: adding a SimEvent variant requires
+//! the matching EventKind and a probe_event match arm in lockstep, or
+//! compilation fails — an inventory miss can never stay silent.
+/// Simulation event (macro layer). Each event type has exactly one
+/// subscribed system.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum SimEvent {
-    /// 日初:记录期初存活数(当日流失不影响当日 churn_rate 分母)
+    /// Day open: record the alive-at-start count (same-day churn does not
+    /// affect that day's churn_rate denominator)
     DayOpen { day: u32 },
-    /// 玩家日:一个玩家一天的全部行为与状态变更
+    /// Player day: all of one player's behavior and state changes for one
+    /// day
     PlayerDay { actor_id: u64, day: u32 },
-    /// 日结:存量 G(d)、Power 观测、快照日分布
+    /// Day close: stock G(d), Power observations, snapshot-day
+    /// distribution
     DayClose { day: u32 },
-    /// 抽卡会话(文档 24 章 R2):开号"出到即止",tick 0(第 1 天之前)
+    /// Gacha session (doc ch. 24 R2): account-creation "pull until hit", at
+    /// tick 0 (before day 1)
     GachaRoll { actor_id: u64 },
 }
 
-/// 事件种类(调度面快照用)。[`probe_event`] 的 match **无通配符**:
-/// 新增 SimEvent 变体必须在此补臂,否则编译失败——事件清单漏登记不可能静默。
+/// Event kind (for schedule-surface snapshots). [`probe_event`]'s match has
+/// **no wildcard**: adding a SimEvent variant requires an arm here too, or
+/// compilation fails — an inventory miss can never stay silent.
 #[derive(Debug, Clone, Copy)]
 pub enum EventKind {
     DayOpen,
@@ -25,7 +33,8 @@ pub enum EventKind {
 }
 
 impl EventKind {
-    /// 图与日志展示名(与 SimEvent 变体同名)。
+    /// Display name for graphs and logs (same as the SimEvent variant
+    /// name).
     pub fn name(self) -> &'static str {
         match self {
             EventKind::DayOpen => "DayOpen",

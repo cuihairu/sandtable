@@ -1,11 +1,14 @@
-//! Sandtable 仿真内核。
+//! Sandtable simulation kernel.
 //!
-//! Phase 1 纵向切片:硬编码最小 RPG 闭环(Actor 行为 → 解析战斗 → 奖励 →
-//! 成长 → 流失),30 天离散事件推进,带键随机数保证可复现与可比随机路径,
-//! 指标在线聚合,A/B 比较输出置信区间。
+//! Phase 1 vertical slice: a hardcoded minimal RPG loop (Actor behavior →
+//! resolved combat → rewards → progression → churn), advanced by discrete
+//! events over 30 days, with keyed random numbers guaranteeing reproducible
+//! and comparable random paths, online metric aggregation, and A/B
+//! comparisons with confidence intervals.
 //!
-//! 平台边界(见文档 04 章):本 crate 只依赖纯 Rust;无文件 / 网络 I/O,
-//! 无壁钟,无平台库;文件写出由壳层(sandtable-cli)完成。
+//! Platform boundary (see doc ch. 04): this crate depends on pure Rust
+//! only; no file / network I/O, no wall clock, no platform libraries; file
+//! writing is done by the shell (sandtable-cli).
 
 pub mod config;
 pub mod disttest;
@@ -28,13 +31,13 @@ pub mod sweep;
 pub mod systems;
 pub mod world;
 
-/// 配置结构版本(写入 meta 与 config_hash 输入)。
+/// Config schema version (written into meta and the config_hash input).
 pub const SCHEMA_VERSION: &str = "1";
 
-/// 内核语义版本。
+/// Kernel semantic version.
 pub const MODEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 核心错误类型。
+/// Core error type.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("配置无效: {0}")]

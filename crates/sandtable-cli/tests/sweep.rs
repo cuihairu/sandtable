@@ -1,5 +1,6 @@
-//! `sandtable sweep` 端到端(文档 10/12 章):实验文件 → 候选清单与汇总表
-//! 落盘;失败候选标注不静默;配置错误退出码 2。
+//! `sandtable sweep` end to end (doc ch. 10/12): experiment file → candidate
+//! list and summary table written to disk; failed candidates annotated, never
+//! silent; config errors exit with code 2.
 
 use std::fs;
 use std::process::Command;
@@ -56,7 +57,8 @@ sweep:
         "{header}"
     );
     assert!(header.ends_with("t1_win_rate"));
-    // 每个成功候选都有判定(2 replicates 下 CI 宽,PASS/BORDERLINE 均可能)
+    // Every ok candidate has a verdict (CI is wide at 2 replicates;
+    // PASS/BORDERLINE are both possible)
     for row in summary.lines().skip(1) {
         let last = row.rsplit(',').next().unwrap();
         assert!(["PASS", "BORDERLINE", "FAIL"].contains(&last), "{row}");
@@ -80,7 +82,8 @@ fn sweep_failed_candidates_annotated() {
     let dir = temp_dir("bad-cand");
     fs::create_dir_all(&dir).unwrap();
     let exp = dir.join("bad.yaml");
-    // p_hit 网格走出 [0,1]:该候选配置错误,但命令整体成功(错误是数据)
+    // p_hit grid walks out of [0,1]: that candidate is a config error, but
+    // the command succeeds overall (errors are data)
     fs::write(
         &exp,
         r#"schema_version: "1"
@@ -130,15 +133,18 @@ fn sweep_config_error_exit2() {
     assert!(stderr.contains("sweep"), "{stderr}");
 }
 
-/// WB-10.04 · Grid / Random / LHS 三种扫描分别端到端,对照四件事:
-/// 计划(spec 的模式/采样数/replicates)、参数组合(Grid 精确笛卡尔积、
-/// Random 每维落在 [min,max)、LHS 每维排序后每层恰一点)、实际任务数
-/// (每候选的 replicate 数都齐,合计 = 候选数 × replicates)、复现(同 YAML
-/// 两个独立进程跑,candidates/summary 逐字节一致,sweep.json 的 results/spec
-/// 一致——Random/LHS 的采样流与 base_seed 绑定,与线程数无关)。
+/// WB-10.04 · Grid / Random / LHS sweeps each end to end, checked against
+/// four things: the plan (spec's mode/samples/replicates), the parameter
+/// combos (Grid exact Cartesian product; Random each dim within [min,max);
+/// LHS after sorting each dim, exactly one point per stratum), the actual
+/// task count (every candidate carries its full replicate count, total =
+/// candidates × replicates), and reproducibility (the same YAML run by two
+/// independent processes gives byte-identical candidates/summary and equal
+/// sweep.json results/spec — Random/LHS sample streams bind to base_seed,
+/// independent of thread count).
 #[test]
 fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
-    // 两维参数:Grid 3×3=9 候选;Random/LHS 用 samples 采样
+    // Two parameter dims: Grid 3×3=9 candidates; Random/LHS sample via samples
     let exp = |mode: &str, samples: usize| {
         let s = if samples > 0 {
             format!("  samples: {samples}\n")
@@ -177,7 +183,8 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
         run_sweep(&yaml_path, &dir.join("run1"));
         run_sweep(&yaml_path, &dir.join("run2"));
 
-        // 复现:两个独立进程,计划与逐候选统计一致(采样流绑定 base_seed)
+        // Reproducibility: two independent processes, plan and per-candidate
+        // stats equal (sample stream bound to base_seed)
         let cand1 = fs::read_to_string(dir.join("run1/candidates.csv")).unwrap();
         let cand2 = fs::read_to_string(dir.join("run2/candidates.csv")).unwrap();
         assert_eq!(cand1, cand2, "{mode}: candidates.csv 复现");
@@ -196,15 +203,17 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
         );
         assert_eq!(j1["spec"], j2["spec"], "{mode}: sweep.json spec 复现");
 
-        // 计划:模式/采样数/replicates 如 YAML 所写
+        // Plan: mode/samples/replicates exactly as written in the YAML
         assert_eq!(j1["spec"]["mode"], mode);
         assert_eq!(j1["spec"]["replicates"], 2);
         if samples > 0 {
             assert_eq!(j1["spec"]["samples"], samples);
         }
 
-        // 参数组合:candidates.csv 表头后一行一候选;parameters 是 BTreeMap,
-        // 列序按路径字母序而非声明序——按表头查列,不假设位置
+        // Parameter combos: candidates.csv is one row per candidate after the
+        // header; parameters is a BTreeMap, so column order follows path
+        // alphabetical order, not declaration order — look columns up by
+        // header, never assume position
         let header: Vec<&str> = cand1.lines().next().unwrap().split(',').collect();
         let col = |path: &str| header.iter().position(|h| *h == path).unwrap();
         let rows: Vec<&str> = cand1.lines().skip(1).collect();
@@ -221,7 +230,8 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
             .collect();
         match mode {
             "grid" => {
-                // 组合全集 = 两维等步长点的笛卡尔积(f64 无序,排序后比)
+                // Full combo set = Cartesian product of both dims' step
+                // points (f64 is not orderable; compare after sorting)
                 let mut got: Vec<(f64, f64)> = attacks
                     .iter()
                     .zip(m_attacks.iter())
@@ -234,7 +244,8 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
                     .collect();
                 want.sort_by(|x, y| x.partial_cmp(y).unwrap());
                 assert_eq!(got, want, "{mode}: 组合全集 = 笛卡尔积");
-                // 展开序跟随 parameters 的 BTreeMap 序(路径字母序):m_attack 为外层
+                // Expansion order follows parameters' BTreeMap order (path
+                // alphabetical): m_attack is the outer loop
                 let got_order: Vec<(f64, f64)> = attacks
                     .iter()
                     .zip(m_attacks.iter())
@@ -257,7 +268,8 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
                 }
             }
             "latin_hypercube" => {
-                // 每维排序后第 i 个值落在第 i 层 [min+i·w, min+(i+1)·w)
+                // After sorting each dim, value i falls in stratum i
+                // [min+i·w, min+(i+1)·w)
                 let n = expected as f64;
                 for (vals, lo, hi) in [
                     (
@@ -292,7 +304,8 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
             _ => unreachable!(),
         }
 
-        // 实际任务数:每个成功候选的每个指标都拿满 2 个 replicate
+        // Actual task count: every metric of every ok candidate carries the
+        // full 2 replicates
         let results = j1["results"].as_array().unwrap();
         assert_eq!(results.len(), expected);
         let tasks: usize = results
@@ -317,16 +330,18 @@ fn sweep_modes_grid_random_lhs_plan_combos_tasks_reproduce() {
     }
 }
 
-/// ST-AUD-17/19 / I-017/I-019:桌面路径此前无规模 / 仿真量门(仅靠 core 上限
-/// 兜底),大 population × duration 或大网格 × replicates 会 OOM。现按统一
-/// sim_work 账收紧,超限退出码 2 且错误文案点名超限维度。
+/// ST-AUD-17/19 / I-017/I-019: the desktop path previously had no scale /
+/// sim-work gate (only core's caps as backstop), so large population ×
+/// duration or large grid × replicates would OOM. Now tightened via the
+/// unified sim_work accounting; exceeding exits with code 2 and the error
+/// text names the dimension over the limit.
 #[test]
 fn sweep_enforces_scale_and_work_budgets() {
     let dir = temp_dir("budget");
     fs::create_dir_all(&dir).unwrap();
 
-    // 规模门:100 万 × 1d = 100 万 > 40 万(经加载器 config::validate 拒绝,
-    // 单维均未超 MAX_SIM_DIM)
+    // Scale gate: 1,000,000 × 1d = 1,000,000 > 400,000 (rejected via the
+    // loader's config::validate; no single dim exceeds MAX_SIM_DIM)
     let exp = dir.join("big-scale.yaml");
     fs::write(
         &exp,
@@ -352,7 +367,8 @@ sweep:
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("players"), "{stderr}");
 
-    // 总工作量门:大网格 × replicates,规模合法但总仿真超限
+    // Total-work gate: large grid × replicates, per-dim scale legal but
+    // total sim work over the cap
     let exp = dir.join("big-work.yaml");
     fs::write(
         &exp,
@@ -378,7 +394,7 @@ sweep:
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("总仿真工作量"), "{stderr}");
 
-    // 规模内、工作量内仍放行(小网格)
+    // Within scale and within the work budget still passes (small grid)
     let exp = dir.join("ok.yaml");
     fs::write(
         &exp,

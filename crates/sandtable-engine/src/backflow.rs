@@ -1,9 +1,12 @@
-//! 回流文件约定(设计文档 §1 场景 3、§6 阶段 2):引擎侧真实运行结果回指契约。
+//! Backflow file convention (design doc §1 scenario 3, §6 phase 2): engine-side
+//! real run results pointing back to the contract.
 //!
-//! 回流文件由引擎侧写、沙盘侧校验:键必须是沙盘中存在的指标名
-//! (`MetricKey::parse` 通过),均值须为有限数,CI 区间下界 ≤ 上界。
-//! 回流**不写回契约**(设计文档 §3.6 单向输出);`backflow_matches` 以
-//! `config_hash` 把回流对回契约,供 A/B 对照。
+//! Backflow files are written by the engine side and validated by the sandtable
+//! side: keys must be metric names that exist in the sandtable
+//! (`MetricKey::parse` succeeds), means must be finite, and the CI interval's
+//! lower bound ≤ upper bound. Backflow is **never written back into the
+//! contract** (design doc §3.6 one-way output); `backflow_matches` pairs a
+//! backflow with a contract by `config_hash` for A/B comparison.
 
 use std::collections::BTreeMap;
 
@@ -12,32 +15,34 @@ use serde::{Deserialize, Serialize};
 use super::contract::{EngineContract, KIND_BACKFLOW, SCHEMA_VERSION};
 use crate::error::{Error, Result};
 
-/// 回流文件(引擎侧产出)。
+/// Backflow file (engine-side output).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackflowReport {
-    /// 文件种类标记,恒为 [`KIND_BACKFLOW`]。
+    /// File kind marker, always [`KIND_BACKFLOW`].
     pub kind: String,
-    /// 语义版本,当前 [`SCHEMA_VERSION`]。
+    /// Semantic version, currently [`SCHEMA_VERSION`].
     pub schema_version: String,
-    /// 回指的沙盘配置哈希(须与目标契约一致)。
+    /// The sandtable config hash being pointed back at (must match the target
+    /// contract).
     pub config_hash: String,
-    /// 引擎标识(名称 + 版本,自由文本,非空)。
+    /// Engine identity (name + version, free text, non-empty).
     pub engine: String,
-    /// 指标名 → 结果点(键序固定)。
+    /// Metric name → result point (key order fixed).
     pub metrics: BTreeMap<String, MetricPoint>,
 }
 
-/// 单个指标的结果点。
+/// Result point for a single metric.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MetricPoint {
-    /// 均值(有限数)。
+    /// Mean (finite).
     pub mean: f64,
-    /// 95% 置信区间 `[下界, 上界]`(缺省 None = 引擎侧未给)。
+    /// 95% confidence interval `[lower, upper]` (None default = not supplied
+    /// by the engine side).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ci95: Option<[f64; 2]>,
 }
 
-/// 校验并加载回流文件(JSON 文本)。
+/// Validate and load a backflow file (JSON text).
 pub fn backflow_load(json: &str) -> Result<BackflowReport> {
     let report: BackflowReport =
         serde_json::from_str(json).map_err(|e| Error::Contract(format!("JSON 解析失败: {e}")))?;
@@ -46,7 +51,7 @@ pub fn backflow_load(json: &str) -> Result<BackflowReport> {
 }
 
 impl BackflowReport {
-    /// 结构与域值校验。
+    /// Structure and domain-value validation.
     pub fn validate(&self) -> Result<()> {
         if self.kind != KIND_BACKFLOW {
             return Err(Error::Contract(format!(
@@ -93,13 +98,13 @@ impl BackflowReport {
         Ok(())
     }
 
-    /// 回流序列化(稳定字段序)。
+    /// Backflow serialization (stable field order).
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("回流文件为纯数据结构,序列化不会失败")
     }
 }
 
-/// 回流是否指向给定契约(config_hash 相等)。
+/// Whether the backflow points at the given contract (equal config_hash).
 pub fn backflow_matches(report: &BackflowReport, contract: &EngineContract) -> bool {
     report.config_hash == contract.config_hash
 }

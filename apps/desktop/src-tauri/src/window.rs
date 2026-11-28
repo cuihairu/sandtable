@@ -1,5 +1,6 @@
-//! 窗口与下载面(桌面壳):主窗构建(缩放热键 polyfill 与下载拦截挂在
-//! WebviewBuilder 上)+ 下载目标路径消歧。
+//! Window and download surface (desktop shell): main-window construction
+//! (zoom-hotkey polyfill and download interception attached to the
+//! WebviewBuilder) + download destination disambiguation.
 
 use std::path::{Path, PathBuf};
 
@@ -25,7 +26,9 @@ pub(crate) fn main_window<R: Runtime>(
                 true
             }
             DownloadEvent::Finished { success, .. } => {
-                // 无头走查(桌面冒烟脚本)靠这行判定下载是否真的落盘
+                // The headless walkthrough (desktop smoke script) relies on
+                // this line to tell whether the download really landed on
+                // disk; the string itself stays byte-identical.
                 eprintln!("下载{success}");
                 false
             }
@@ -34,8 +37,9 @@ pub(crate) fn main_window<R: Runtime>(
     window.build()
 }
 
-/// 下载目录:Download 定位失败(无 XDG 下载目录)回退到 家目录/Downloads;
-/// 目录不存在时补建——WebKit 写入不存在的目录会直接失败。
+/// Download directory: if Download resolution fails (no XDG download
+/// directory), fall back to home/Downloads; create the directory if missing
+/// — WebKit writes to a nonexistent directory fail outright.
 pub(crate) fn download_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> PathBuf {
     let dir = app
         .path()
@@ -49,9 +53,11 @@ pub(crate) fn download_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> PathBuf {
     dir
 }
 
-/// 下载落点:重名加序号,不静默覆盖上一次导出的产物。
+/// Download destination: add a sequence number on name collisions; never
+/// silently overwrite a previously exported artifact.
 pub(crate) fn download_destination(dir: &Path, name: &str) -> PathBuf {
-    // 点号前的整体当干,name 形如 days.tar.gz 时只截最后一节
+    // Everything before the first dot is the stem; for a name like
+    // days.tar.gz only the last extension is treated as the extension
     let (stem, ext) = match name.split_once('.') {
         Some((s, e)) if !s.is_empty() => (s.to_owned(), Some(e.to_owned())),
         _ => (name.to_owned(), None),

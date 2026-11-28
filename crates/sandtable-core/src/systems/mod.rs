@@ -1,8 +1,9 @@
-//! 内置游戏系统(文档 03/16 章)。Phase 1 为硬编码实现,Phase 2 迁入
-//! 配置驱动并定义 System trait。
+//! Built-in game systems (doc ch. 03/16). Phase 1 is a hardcoded
+//! implementation; Phase 2 migrates to config-driven with the System trait.
 //!
-//! 确定性约束:所有随机消费经 [`crate::rng::DayRng`] 带键派生;战斗轮次
-//! 用显式序号键,与前面的战斗打了多少轮无关。
+//! Determinism constraint: all random consumption goes through keyed
+//! derivation via [`crate::rng::DayRng`]; battle rounds use explicit index
+//! keys, independent of how many rounds earlier battles took.
 
 pub mod behavior;
 pub mod churn;

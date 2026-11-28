@@ -1,31 +1,41 @@
-//! 公式引擎(文档 07 章):受控表达式的**加载期编译**求值器。
+//! Formula engine (doc ch. 07): a **load-time compiled** evaluator for
+//! controlled expressions.
 //!
-//! 能力面有界,不是通用脚本语言:算术、比较、布尔、三元条件、内置函数
-//! (min / max / clamp / floor / ceil / abs / round);表查找等按
-//! [MVP 内置系统的实际需要](./07-config-formula)逐步加入。
+//! The capability surface is bounded — this is not a general scripting
+//! language: arithmetic, comparison, boolean ops, ternary conditionals,
+//! builtin functions (min / max / clamp / floor / ceil / abs / round);
+//! table lookups and the like are added step by step per the
+//! [actual needs of the MVP built-in systems](./07-config-formula).
 //!
-//! 执行模型:字符串 → 递归下降解析为 AST → 变量名按白名单解析为环境下标
-//! → [`Formula`];运行期 [`Formula::eval`] 按索引取值,零字符串查找。
+//! Execution model: string → recursive-descent parse into an AST → variable
+//! names resolved against the whitelist into environment indices →
+//! [`Formula`]; at run time [`Formula::eval`] reads values by index with zero
+//! string lookups.
 //!
-//! 语法约定:
-//! - `^` 为 powf 且**右结合**(`2^3^2 = 512`),优先级高于一元负号与非
-//!   (`-2^2 = -4`,`!x^2 = !(x^2)`);指数侧允许一元负号(`2^-1 = 0.5`);
-//! - 比较与布尔的结果为 1.0 / 0.0;条件以"非 0 为真"判定;
-//! - 除法 / 取模对 0 除数返回 0.0(公式槽可在 validate 层另行约束),
-//!   `&&` / `||` / 三元均短路求值。
+//! Syntax conventions:
+//! - `^` is powf and **right-associative** (`2^3^2 = 512`), binding tighter
+//!   than unary minus and not (`-2^2 = -4`, `!x^2 = !(x^2)`); the exponent
+//!   side allows a unary minus (`2^-1 = 0.5`);
+//! - comparisons and boolean ops yield 1.0 / 0.0; conditions treat "non-zero
+//!   as true";
+//! - division / modulo with a zero divisor return 0.0 (formula slots may add
+//!   stricter rules at the validate layer); `&&` / `||` / ternary all
+//!   short-circuit.
 //!
-//! 有界性:输入 ≤ [`MAX_INPUT`] 字符、括号与函数嵌套 ≤ [`MAX_DEPTH`] 层、
-//! 函数名与变量名一律白名单,越界即编译期报错(带位置)。
+//! Boundedness: input ≤ [`MAX_INPUT`] chars, bracket and function nesting
+//! ≤ [`MAX_DEPTH`] levels, function and variable names whitelisted only —
+//! violations fail at compile time (with position).
 
-/// 公式输入长度上限(字符数)。
+/// Formula input length cap (characters).
 pub const MAX_INPUT: usize = 512;
-/// 括号 / 函数实参嵌套深度上限。
+/// Bracket / function-argument nesting depth cap.
 pub const MAX_DEPTH: u32 = 32;
 
-/// `formulas.xp_needed` 槽的变量白名单与环境顺序。
+/// Variable whitelist and environment order for the `formulas.xp_needed` slot.
 pub const XP_NEEDED_VARS: &[&str] = &["level", "xp_base", "xp_pow"];
 
-/// 编译产物:AST 根 + 变量数。求值只做算术,无字符串参与。
+/// Compiled artifact: AST root + variable count. Evaluation is pure
+/// arithmetic, no strings involved.
 #[derive(Debug, Clone)]
 pub struct Formula {
     root: Expr,
@@ -33,8 +43,9 @@ pub struct Formula {
 }
 
 impl Formula {
-    /// 按编译时的变量顺序求值。`env` 长度不足的位置按 NaN 处理
-    /// (调用方契约:env 顺序必须与 compile 时的 `vars` 一致)。
+    /// Evaluate following the compile-time variable order. Positions beyond
+    /// `env`'s length read as NaN (caller contract: env order must match the
+    /// `vars` given to compile).
     pub fn eval(&self, env: &[f64]) -> f64 {
         debug_assert!(
             env.len() >= self.n_vars,
@@ -45,8 +56,10 @@ impl Formula {
         eval_expr(&self.root, env)
     }
 
-    /// 表达式实际引用的变量下标(升序去重)。口径/可复现用途:自定义 KPI
-    /// 要说清自己依赖哪几个指标,而不是笼统报整个白名单。
+    /// Variable indices the expression actually references (ascending,
+    /// deduplicated). For accounting / reproducibility: a custom KPI must
+    /// state which metrics it depends on, not just gesture at the whole
+    /// whitelist.
     pub fn var_indices(&self) -> Vec<u32> {
         let mut out = Vec::new();
         collect_vars(&self.root, &mut out);
@@ -56,7 +69,8 @@ impl Formula {
     }
 }
 
-/// 递归收集 AST 里出现的变量下标(不求值,不短路,子树全覆盖)。
+/// Recursively collect variable indices appearing in the AST (no evaluation,
+/// no short-circuit, full subtree coverage).
 fn collect_vars(expr: &Expr, out: &mut Vec<u32>) {
     match expr {
         Expr::Var(i) => out.push(*i),
@@ -92,7 +106,8 @@ fn collect_vars(expr: &Expr, out: &mut Vec<u32>) {
     }
 }
 
-/// 加载期编译:字符串 → [`Formula`]。失败返回带位置的错误说明。
+/// Load-time compile: string → [`Formula`]. On failure returns an error
+/// message with position.
 pub fn compile(src: &str, vars: &[&str]) -> Result<Formula, String> {
     if src.trim().is_empty() {
         return Err("公式为空".into());
@@ -146,7 +161,7 @@ enum Expr {
     Call(Builtin, Vec<Expr>),
 }
 
-/// 关系运算的中间标记(parse_rel 内部装配用)。
+/// Intermediate marker for relational ops (assembled inside parse_rel).
 enum Op {
     Lt,
     Le,
@@ -154,7 +169,8 @@ enum Op {
     Ge,
 }
 
-/// 内置函数白名单(文档 07 章能力面;表查找等按需加入)。
+/// Builtin function whitelist (doc ch. 07 capability surface; table lookups
+/// etc. added as needed).
 #[derive(Debug, Clone, Copy)]
 enum Builtin {
     Min,
@@ -189,12 +205,13 @@ impl Builtin {
     }
 }
 
-/// 文法(优先级自低到高):
+/// Grammar (lowest to highest precedence):
 /// `ternary → or ('?' expr ':' ternary)?` → `or → and ('||' and)*` →
 /// `and → eq ('&&' eq)*` → `eq → rel (('=='|'!=') rel)*` →
 /// `rel → add (('<'|'<='|'>'|'>=') add)*` → `add → mul (('+'|'-') mul)*` →
 /// `mul → unary (('*'|'/'|'%') unary)*` → `unary → ('-'|'!') unary | pow` →
-/// `pow → primary ('^' unary)?`(右结合) → `primary → 数 | 变量 | 函数 | (expr)`。
+/// `pow → primary ('^' unary)?` (right-assoc) →
+/// `primary → number | var | func | (expr)`.
 struct Parser<'a> {
     src: &'a [char],
     pos: usize,
@@ -391,7 +408,8 @@ impl<'a> Parser<'a> {
         let base = self.parse_primary()?;
         self.skip_ws();
         if self.eat('^') {
-            // 右结合:指数侧允许一元负号,并继续吃 ^
+            // Right-assoc: the exponent side allows a unary minus and keeps
+            // consuming ^
             let exp = self.parse_unary()?;
             return Ok(Expr::Pow(Box::new(base), Box::new(exp)));
         }
@@ -485,7 +503,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_call(&mut self, name: &str, start: usize) -> Result<Expr, String> {
-        // '(' 已消费
+        // '(' already consumed
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err(self.err(start, &format!("嵌套深度超过 {MAX_DEPTH} 层")));
@@ -566,8 +584,10 @@ fn eval_expr(e: &Expr, env: &[f64]) -> f64 {
             }
         }
         Expr::Pow(a, b) => ev(a).powf(ev(b)),
-        // 比较运算对 NaN 显式传播:Rust f64 比较忽略 NaN(恒假),会把
-        // 除零等产生的 NaN 洗成 0.0;I-016 要求非有限输入不得被洗成有限值。
+        // Comparisons propagate NaN explicitly: Rust's f64 comparisons ignore
+        // NaN (always false), which would launder NaN produced by div-by-zero
+        // into 0.0; I-016 requires non-finite inputs never be laundered into
+        // finite values.
         Expr::Lt(a, b) => nan_compare(ev(a), ev(b), |x, y| x < y),
         Expr::Le(a, b) => nan_compare(ev(a), ev(b), |x, y| x <= y),
         Expr::Gt(a, b) => nan_compare(ev(a), ev(b), |x, y| x > y),
@@ -600,8 +620,10 @@ fn eval_expr(e: &Expr, env: &[f64]) -> f64 {
         Expr::Call(builtin, args) => {
             let a = |i: usize| eval_expr(&args[i], env);
             match builtin {
-                // NaN 必须显式传播:Rust f64::min/max 忽略 NaN(静默洗值),
-                // I-016 要求非有限输入不得被 max/min/clamp 洗成有限值。
+                // NaN must propagate explicitly: Rust's f64::min/max ignore
+                // NaN (silently laundering values); I-016 requires non-finite
+                // inputs never be laundered into finite values by
+                // max/min/clamp.
                 Builtin::Min => nan_propagate2(a(0), a(1), f64::min),
                 Builtin::Max => nan_propagate2(a(0), a(1), f64::max),
                 Builtin::Clamp => nan_propagate3(a(0), a(1), a(2)),
@@ -614,7 +636,8 @@ fn eval_expr(e: &Expr, env: &[f64]) -> f64 {
     }
 }
 
-/// 二元运算的 NaN 显式传播(f64::min/max 本身忽略 NaN,须先检查)。
+/// Explicit NaN propagation for binary ops (f64::min/max ignore NaN on their
+/// own, so check first).
 fn nan_propagate2(a: f64, b: f64, op: fn(f64, f64) -> f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -623,7 +646,7 @@ fn nan_propagate2(a: f64, b: f64, op: fn(f64, f64) -> f64) -> f64 {
     }
 }
 
-/// clamp(x, lo, hi) 的 NaN 显式传播(任一元 NaN 即 NaN)。
+/// Explicit NaN propagation for clamp(x, lo, hi) (any NaN operand → NaN).
 fn nan_propagate3(x: f64, lo: f64, hi: f64) -> f64 {
     if x.is_nan() || lo.is_nan() || hi.is_nan() {
         f64::NAN
@@ -640,8 +663,9 @@ fn bool_as_f64(b: bool) -> f64 {
     }
 }
 
-/// 比较运算的 NaN 显式传播(与 [`nan_propagate2`] 同口径):任一元 NaN 即
-/// NaN,不把 NaN 洗成 0.0/1.0。
+/// Explicit NaN propagation for comparisons (same rule as
+/// [`nan_propagate2`]): any NaN operand → NaN; never launder NaN into
+/// 0.0/1.0.
 fn nan_compare(a: f64, b: f64, op: fn(f64, f64) -> bool) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -663,17 +687,17 @@ mod tests {
     #[test]
     fn operator_precedence_arithmetic() {
         assert_eq!(eval_str("2+3*4"), 14.0);
-        assert_eq!(eval_str("10-2-3"), 5.0); // 左结合
+        assert_eq!(eval_str("10-2-3"), 5.0); // left-assoc
         assert_eq!(eval_str("(2+3)*4"), 20.0);
         assert_eq!(eval_str("7/2"), 3.5);
         assert_eq!(eval_str("7%2"), 1.0);
-        assert_eq!(eval_str("2*3^2"), 18.0); // 幂高于乘
+        assert_eq!(eval_str("2*3^2"), 18.0); // pow binds tighter than mul
     }
 
     #[test]
     fn power_right_assoc_and_unary_minus() {
         assert_eq!(eval_str("2^3^2"), 512.0);
-        assert_eq!(eval_str("-2^2"), -4.0); // 幂优先于负号
+        assert_eq!(eval_str("-2^2"), -4.0); // pow binds tighter than unary minus
         assert_eq!(eval_str("(-2)^2"), 4.0);
         assert_eq!(eval_str("2^-1"), 0.5);
     }
@@ -691,9 +715,10 @@ mod tests {
     #[test]
     fn ternary_short_circuit() {
         assert_eq!(eval_str("level > 2 ? 10 : 20"), 10.0);
-        assert_eq!(eval_str("1 ? 2 ? 3 : 4 : 5"), 3.0); // 嵌套
-        assert_eq!(eval_str("1 ? 2 : 3 ? 4 : 5"), 2.0); // else 右结合
-                                                        // 三元只取选中分支(除零被丢弃的分支不影响结果可证短路)
+        assert_eq!(eval_str("1 ? 2 ? 3 : 4 : 5"), 3.0); // nested
+        assert_eq!(eval_str("1 ? 2 : 3 ? 4 : 5"), 2.0); // else branch right-assoc
+                                                        // The ternary takes only the selected branch (a dropped div-by-zero
+                                                        // branch not affecting the result proves short-circuit)
         assert_eq!(eval_str("1 ? 7 : 1/0"), 7.0);
         assert_eq!(eval_str("0 ? 1/0 : 7"), 7.0);
     }
@@ -707,7 +732,7 @@ mod tests {
         assert_eq!(eval_str("floor(2.7)"), 2.0);
         assert_eq!(eval_str("ceil(2.1)"), 3.0);
         assert_eq!(eval_str("abs(-2.5)"), 2.5);
-        assert_eq!(eval_str("round(2.5)"), 3.0); // 远离零取整(Rust std)
+        assert_eq!(eval_str("round(2.5)"), 3.0); // round half away from zero (Rust std)
         assert_eq!(eval_str("max(1, min(2, 3))"), 2.0);
     }
 
@@ -720,8 +745,9 @@ mod tests {
 
     #[test]
     fn default_formulas_match_closed_form() {
-        // 金线:默认公式 "xp_base * level ^ xp_pow" 必须复现
-        // (xp_base as f64 * (level as f64).powf(xp_pow)) as i64 的每一比特
+        // Golden line: the default formula "xp_base * level ^ xp_pow" must
+        // reproduce every bit of
+        // (xp_base as f64 * (level as f64).powf(xp_pow)) as i64
         for level in 1..200u32 {
             for xp_pow in [1.0, 1.3, 2.0] {
                 let f = compile("xp_base * level ^ xp_pow", XP_NEEDED_VARS).unwrap();
@@ -734,14 +760,16 @@ mod tests {
 
     #[test]
     fn div_by_zero_returns_nan_propagates() {
-        // I-016:除零 / 非有限输入显式 NaN,不得被洗成有限值
+        // I-016: div-by-zero / non-finite inputs are explicit NaN, never
+        // laundered into finite values
         assert!(eval_str("1/0").is_nan());
         assert!(eval_str("5%0").is_nan());
         assert!(eval_str("1/0 + 5").is_nan());
         assert!(eval_str("max(1/0, 5)").is_nan());
         assert!(eval_str("clamp(1/0, 0, 1)").is_nan());
-        // 2026-11-06 审核发现:比较运算对 NaN 显式传播。旧路径 `1/0 > 0`
-        // 中 `NaN > 0` 恒假被洗成 0.0,现在必须保持 NaN。
+        // 2026-11-06 audit finding: comparisons propagate NaN explicitly.
+        // The old path `1/0 > 0` had `NaN > 0` always false, laundering it
+        // into 0.0; it must now stay NaN.
         assert!(eval_str("1/0 > 0").is_nan());
         assert!(eval_str("1/0 >= 0").is_nan());
         assert!(eval_str("1/0 < 0").is_nan());
@@ -751,8 +779,9 @@ mod tests {
         assert!(eval_str("(1/0 > 0) + 1").is_nan());
     }
 
-    /// 2026-11-06 审核发现:比较产生的 NaN 作为逻辑条件时不能再被 truthy
-    /// 洗成有效值。NOT/AND/OR/三元任一路径都必须保持缺失语义。
+    /// 2026-11-06 audit finding: NaN produced by comparisons must not be
+    /// laundered back into a valid value when used as a logical condition.
+    /// Every NOT/AND/OR/ternary path must preserve the missing semantics.
     #[test]
     fn nan_condition_remains_nan_in_logic_gates() {
         assert!(eval_str("!(1/0 > 0)").is_nan());
@@ -762,7 +791,8 @@ mod tests {
         assert!(eval_str("0 || (1/0 > 0)").is_nan());
         assert!(eval_str("(1/0 > 0) ? 1 : 0").is_nan());
 
-        // 条件含 NaN 时整个三元保持缺失;确定性分支仍短路
+        // A NaN condition keeps the whole ternary missing; deterministic
+        // branches still short-circuit
         assert!(eval_str("(1/0 > 0) && 1 ? 4 : 5").is_nan());
         assert_eq!(eval_str("0 || 1 ? 6 : 1/0"), 6.0);
     }
@@ -815,7 +845,7 @@ mod tests {
         assert!(compile(&deep, XP_NEEDED_VARS)
             .unwrap_err()
             .contains("嵌套深度"));
-        // 上限之内可通过
+        // Just within the cap passes
         let ok = format!(
             "{}1{}",
             "(".repeat(MAX_DEPTH as usize),
@@ -823,7 +853,7 @@ mod tests {
         );
         assert!(compile(&ok, XP_NEEDED_VARS).is_ok());
 
-        let long = format!("{}1", "1+".repeat(MAX_INPUT)); // 超一个字符
+        let long = format!("{}1", "1+".repeat(MAX_INPUT)); // one char over
         assert!(compile(&long, XP_NEEDED_VARS).unwrap_err().contains("上限"));
     }
 

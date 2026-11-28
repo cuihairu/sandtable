@@ -1,32 +1,41 @@
-//! 行为画像配置域(文档 03 章):分群行为概率与练级带。
+//! Behavior profile config domain (doc ch. 03): per-cohort behavior
+//! probabilities and the training band.
 //!
-//! [`BehaviorConfig`] 手写 `Deserialize`:部分覆盖某分群时按该分群默认逐字段
-//! 合并(`PartialActorBehavior` / `PartialBehavior` 为模块私有 serde 中间态)。
+//! [`BehaviorConfig`] has a hand-written `Deserialize`: partially overriding
+//! a cohort merges field-by-field against that cohort's defaults
+//! (`PartialActorBehavior` / `PartialBehavior` are module-private serde
+//! intermediates).
 
 use serde::{Deserialize, Serialize};
 
 use super::Cohort;
 
-/// 单个分群的行为概率(文档 03 章 Actor 行为模型,MVP 形态)。
+/// Behavior probabilities of a single cohort (doc ch. 03 Actor behavior
+/// model, MVP form).
 ///
-/// `Default` 为 casual 档默认;core / whale 的默认在 [`BehaviorConfig::default`]
-/// 里显式给出——部分覆盖某分群时,缺省字段按该分群默认回退。
+/// `Default` is the casual profile default; the core / whale defaults are
+/// given explicitly in [`BehaviorConfig::default`] — when a cohort is
+/// partially overridden, missing fields fall back to that cohort's
+/// defaults.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActorBehaviorConfig {
-    /// 每日会话数:整数部分
+    /// Daily session count: integer part
     pub sessions_int: u32,
-    /// 小数部分作为概率补 1
+    /// Fractional part, credited as a +1 probability
     pub sessions_frac: f64,
-    /// 每次会话动作概率:副本 / 升级 / 练级 / 其余为闲逛(打低一层)。
-    /// p_training 仅在 model.training 产出面配置后生效(缺省 0,旧配置语义不变)
+    /// Per-session action probabilities: dungeon / upgrade / training, the
+    /// remainder being idle strolling (fighting one tier lower).
+    /// p_training only takes effect once the model.training payout surface
+    /// is configured (default 0; old config semantics unchanged)
     pub p_dungeon: f64,
     pub p_upgrade: f64,
     #[serde(skip_serializing_if = "p_training_is_default")]
     pub p_training: f64,
 }
 
-/// p_training 缺省值 0.0 不进 canonical JSON(旧配置 config_hash 不变)。
+/// The p_training default 0.0 stays out of canonical JSON (so old configs
+/// keep their config_hash).
 fn p_training_is_default(v: &f64) -> bool {
     *v == 0.0
 }
@@ -43,11 +52,14 @@ impl Default for ActorBehaviorConfig {
     }
 }
 
-/// 行为概率(按分群命名,文档 03 章 behavior.casual/core/whale)。
+/// Behavior probabilities (named per cohort, doc ch. 03
+/// behavior.casual/core/whale).
 ///
-/// 手写反序列化:每个分群的部分字段按**该分群**的默认值合并(而非类型零值),
-/// 即 `behavior: {whale: {sessions_int: 8}}` 只改 whale 的会话数,whale 其余
-/// 字段回退 whale 默认,casual / core 完全不动。
+/// Hand-written deserialization: partial fields per cohort merge against
+/// **that cohort's** defaults (not type zero values), i.e.
+/// `behavior: {whale: {sessions_int: 8}}` changes only whale's session
+/// count, whale's other fields fall back to whale defaults, and casual /
+/// core are untouched.
 #[derive(Debug, Clone, Serialize)]
 pub struct BehaviorConfig {
     pub casual: ActorBehaviorConfig,
@@ -55,7 +67,7 @@ pub struct BehaviorConfig {
     pub whale: ActorBehaviorConfig,
 }
 
-/// 部分字段(缺省 = 覆盖时回退基线)。
+/// Partial fields (missing = fall back to the baseline when overriding).
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct PartialActorBehavior {

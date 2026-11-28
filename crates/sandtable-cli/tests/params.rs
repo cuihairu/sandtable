@@ -1,5 +1,6 @@
-//! `sandtable params` 端到端(文档 9/10 章):扁平 CSV 模板导出、改值回导、
-//! 合并场景可直接仿真;坏行逐行标注退出码 2。
+//! `sandtable params` end to end (doc ch. 9/10): flat CSV template export,
+//! edit-and-reimport, merged scenario directly simulatable; bad rows
+//! annotated per row, exit code 2.
 
 use std::fs;
 use std::process::Command;
@@ -24,7 +25,7 @@ fn params_export_edit_roundtrip() {
     let dir = temp_dir("roundtrip");
     fs::create_dir_all(&dir).unwrap();
 
-    // 1) 导出模板(默认配置)
+    // 1) Export the template (default config)
     let tpl = dir.join("params.csv");
     let out = bin(&["params", "export", "--out", tpl.to_str().unwrap()]);
     assert!(
@@ -41,14 +42,14 @@ fn params_export_edit_roundtrip() {
     assert!(!csv.contains("xp_needed"), "公式槽不进参数表:{csv}");
     assert!(!csv.contains("duration"), "时长不经参数表:{csv}");
 
-    // 2) 改两行值
+    // 2) Edit two rows' values
     let edited = csv
         .replacen("model.warrior.attack,100", "model.warrior.attack,77", 1)
         .replacen("model.combat.p_hit,0.85", "model.combat.p_hit,0.9", 1);
     assert_ne!(edited, csv, "两处替换都应命中");
     fs::write(&tpl, edited).unwrap();
 
-    // 3) 回导 + 合并落盘
+    // 3) Reimport + write the merge to disk
     let merged = dir.join("merged.yaml");
     let out = bin(&[
         "params",
@@ -63,8 +64,10 @@ fn params_export_edit_roundtrip() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    // 默认配置 58 项:loot 未配置时 rate_mult 不进模板(apply 会凭空落
-    // 缺 on_victory/rewards 的 loot 节,加载即拒;59 = 配置 loot 后)
+    // 58 items with the default config: when loot is unconfigured,
+    // rate_mult stays out of the template (apply would conjure a loot
+    // section missing on_victory/rewards, rejected at load; 59 = after
+    // configuring loot)
     assert!(stdout.contains("58 项"), "{stdout}");
     let imported_hash = stdout
         .split("config_hash = ")
@@ -73,7 +76,8 @@ fn params_export_edit_roundtrip() {
         .map(|s| s.trim().to_string())
         .unwrap();
 
-    // 4) 合并产物:改动到位、可校验、可仿真;hash 与导入报告一致
+    // 4) Merged product: edits landed, validatable, simulatable; hash
+    // matches the import report
     let text = fs::read_to_string(&merged).unwrap();
     assert!(text.contains("attack: 77"), "{text}");
     assert!(text.contains("p_hit: 0.9"), "{text}");
@@ -111,8 +115,10 @@ fn params_export_edit_roundtrip() {
 
 #[test]
 fn params_roundtrip_keeps_damage_model() {
-    // ratio 口径基线:回导合并产物必须保留 damage_model,否则口径守卫会拒载,
-    // 与「合并产物可直接 simulate」的承诺矛盾(ratio_k 随数值通道写出而口径丢失)
+    // ratio-contract baseline: the reimported merged product must keep
+    // damage_model, or the contract guard refuses to load it, contradicting
+    // the "merged product is directly simulatable" promise (ratio_k is
+    // written through the numeric channel while the contract is lost)
     let dir = temp_dir("ratio");
     fs::create_dir_all(&dir).unwrap();
     let base = dir.join("ratio.yaml");
@@ -183,18 +189,18 @@ fn params_import_bad_rows_annotated_exit2() {
         &bad,
         concat!(
             "path,value\n",
-            "model.warrior.atcak,5\n",  // 未知路径(应带建议)
-            "model.combat.p_hit,abc\n", // 非数值
-            "model.warrior.attack,7\n", // 合法行
-            "model.warrior.attack,8\n", // 重复
-            "model.dungeon.tiers,-1\n", // 越界
+            "model.warrior.atcak,5\n", // unknown path (should carry a suggestion)
+            "model.combat.p_hit,abc\n", // not a number
+            "model.warrior.attack,7\n", // valid row
+            "model.warrior.attack,8\n", // duplicate
+            "model.dungeon.tiers,-1\n", // out of range
         ),
     )
     .unwrap();
     let out = bin(&["params", "import", bad.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // 坏行全部报完,不静默跳过
+    // All bad rows are reported, never silently skipped
     assert!(stderr.contains("4 处错误"), "{stderr}");
     assert!(stderr.contains("你是否想写"), "未知路径带建议:{stderr}");
     assert!(stderr.contains("不是数值"), "{stderr}");
@@ -241,7 +247,8 @@ fn params_import_skips_comments_and_blank() {
 
 #[test]
 fn params_roundtrip_keeps_loot_settlement() {
-    // loot 已配置的基线:rate_mult 进模板(56+1=57),合并产物保留结算节
+    // Baseline with loot configured: rate_mult enters the template
+    // (56+1=57) and the merged product keeps the settlement section
     let dir = temp_dir("loot");
     fs::create_dir_all(&dir).unwrap();
     let base = dir.join("loot.yaml");

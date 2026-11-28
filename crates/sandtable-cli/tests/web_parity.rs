@@ -1,12 +1,14 @@
-//! Web 等价验收(文档 18 章 Phase 6):同一配置同一 seed,wasm 绑定
-//! `run_simulation_native` 的 results 与 CLI `simulate` 的 report.json
-//! 逐值一致——浏览器与 CLI 是同一内核的两个入口。
+//! Web parity acceptance (doc ch. 18 Phase 6): same config, same seed, the
+//! wasm binding `run_simulation_native`'s results match the CLI `simulate`
+//! report.json value-for-value — browser and CLI are two frontends of one
+//! kernel.
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-/// 每个测试独占的临时目录(不共享,并行测试互不覆盖)。
+/// Per-test scratch temp dir (not shared; parallel tests never clobber each
+/// other).
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "{tag}-{}-{}",
@@ -20,7 +22,8 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-/// 两个 JSON 值是否同:数值走相对容差(挡 serde 往返噪声),其余逐位相等。
+/// Whether two JSON values are equal: numbers use a relative tolerance
+/// (to absorb serde round-trip noise), everything else bit-exact.
 fn same(a: &serde_json::Value, b: &serde_json::Value, what: &str) {
     match (a, b) {
         (serde_json::Value::Number(x), serde_json::Value::Number(y)) => {
@@ -38,7 +41,8 @@ fn same(a: &serde_json::Value, b: &serde_json::Value, what: &str) {
 fn web_binding_matches_cli_values() {
     let dir = scratch("st-parity");
 
-    // 用宝可梦案例配置(非默认值,覆盖 dungeon/progression 真实形状)
+    // Use the pokemon case config (non-default values, covering the real
+    // dungeon/progression shapes)
     let yaml = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/pokemon.yaml");
 
     let out = Command::new(env!("CARGO_BIN_EXE_sandtable"))
@@ -68,8 +72,10 @@ fn web_binding_matches_cli_values() {
         "config_hash 一致"
     );
 
-    // 文档 09 章契约:绑定输出附带的 days_csv 与 CLI --out 写盘产物逐字节
-    // 一致——浏览器下载的 days.csv 可直接被 sandtable report / query 继续分析
+    // Doc ch. 09 contract: the days_csv shipped with the binding output and
+    // the CLI --out written artifact are byte-identical — the days.csv a
+    // browser downloads can be fed straight into sandtable report / query
+    // for further analysis
     let cli_days = fs::read_to_string(dir.join("days.csv")).unwrap();
     assert_eq!(
         cli_days,
@@ -78,16 +84,20 @@ fn web_binding_matches_cli_values() {
     );
 }
 
-/// A/B 端到端对照(WB-10.03):CLI `compare` 从一个基线只改 warrior.attack 派生
-/// 两个候选,wasm 侧用同基线写出的两份候选 YAML 走同一条内核链。config_hash
-/// 证明两侧确实是同一基线派生的两个候选;comparison 逐字段一致(配对差值、
-/// 置信区间、效应量、判定)。
+/// A/B end-to-end comparison (WB-10.03): CLI `compare` derives two candidates
+/// from one baseline by changing only warrior.attack; on the wasm side, two
+/// candidate YAMLs written from the same baseline go through the same kernel
+/// chain. config_hash proves both sides really are the two candidates derived
+/// from that one baseline; the comparison matches field-for-field (paired
+/// diff, confidence interval, effect size, verdict).
 #[test]
 fn ab_compare_matches_cli_compare() {
     let dir = scratch("st-ab-cli");
 
-    // 基线不含 model 节:CLI 从同一份基线覆盖 attack,wasm 侧把 attack 写进
-    // 候选 YAML,两条路的 cfg 应完全等价(config_hash 就是这条断言的证据)
+    // The baseline has no model section: the CLI overrides attack on the
+    // baseline, wasm writes attack into the candidate YAML — the two routes'
+    // cfg should be fully equivalent (config_hash is the evidence for this
+    // very assertion)
     let base = concat!(
         "schema_version: \"1\"\n",
         "scenario: {population: 400, duration: \"14d\", seed: 42}\n",
@@ -95,8 +105,9 @@ fn ab_compare_matches_cli_compare() {
     let base_yaml = dir.join("base.yaml");
     fs::write(&base_yaml, base).unwrap();
 
-    // CLI 的 compare 只把 warrior.attack 当被改参数;power_p50 是唯一随它
-    // 变化的指标(留存/胜率在该档下不变),故用它做端到端对照
+    // CLI's compare treats only warrior.attack as the changed parameter;
+    // power_p50 is the only metric that moves with it (retention/win_rate
+    // don't at this level), so it's used for the end-to-end comparison
     let ab_out = dir.join("ab");
     let out = Command::new(env!("CARGO_BIN_EXE_sandtable"))
         .args([
@@ -130,7 +141,8 @@ fn ab_compare_matches_cli_compare() {
     let ra = sandtable_wasm::run_simulation_native(&ya, R).unwrap();
     let rb = sandtable_wasm::run_simulation_native(&yb, R).unwrap();
 
-    // 同一基线派生两个候选:两侧哈希一致,且两个候选不是同一个配置
+    // Same baseline derives two candidates: hashes match on both sides, and
+    // the two candidates are not the same config
     same(&cli["attack_a"], &serde_json::json!(90), "attack_a");
     same(&cli["attack_b"], &serde_json::json!(150), "attack_b");
     assert_eq!(
@@ -143,7 +155,8 @@ fn ab_compare_matches_cli_compare() {
     );
     assert_ne!(cli["hash_a"], cli["hash_b"], "两个候选不是同一个配置");
 
-    // 绑定直出 Comparison 本体;CLI 把它嵌在 comparison.json 的 comparison 键下
+    // The binding returns the Comparison body directly; the CLI nests it
+    // under the comparison key of comparison.json
     let wc = &sandtable_wasm::ab_compare_native(
         &ya,
         &yb,
@@ -154,7 +167,8 @@ fn ab_compare_matches_cli_compare() {
     .unwrap();
     let cc = &cli["comparison"];
 
-    // 两入口逐字段一致:指标名/判定精确,数值与逐臂统计容差
+    // Both frontends field-for-field equal: metric name/verdict exact,
+    // numbers and per-arm stats within tolerance
     for k in ["metric", "verdict"] {
         assert_eq!(wc[k], cc[k], "{k}");
     }
@@ -170,17 +184,24 @@ fn ab_compare_matches_cli_compare() {
     assert_eq!(wc["arm_a"]["n"], 8);
 }
 
-/// A/B 配对统计对照(WB-10.03):同一基线改 model.dungeon.m_defense 派生两个
-/// 候选,CLI 各自真跑 12 个 replicate。三方一致——CLI 的 report.json ≡ wasm
-/// `run_simulation` 的 results ≡ 内核 `compare` 直接吃 CLI 自己的原始逐
-/// replicate 值;后者证明 `compare_arms` 的指标提取不丢值、不错序。
-/// 用留存指标(随副本怪物防御=玩家可清线程度有真实波动)覆盖配对 t 区间,
-/// 不是点估计退化。注(本工作点,非普遍因果):完整 retune 下副本怪物攻防
-/// 均高于玩家初始值,pick_tier 门②(incoming=rounds·p_hit_monster·dmg_in,
-/// dmg_in 含 m_attack)按战力自选可清层——但实测 m_attack 10 vs 120 的逐
-/// replicate retention_d7 逐位相同(留存由防御/清线难度主导),故本测试用
-/// m_defense 扰动产生真实波动;换工作点(如弱怪)时 m_attack 可重新进入
-/// 留存驱动面,不应据此把「攻击不影响留存」当普遍因果。
+/// A/B paired-statistic comparison (WB-10.03): from one baseline, change
+/// model.dungeon.m_defense to derive two candidates; the CLI really runs 12
+/// replicates each. Three-way equality — the CLI's report.json ≡ wasm
+/// `run_simulation`'s results ≡ the kernel `compare` fed directly the CLI's
+/// own raw per-replicate values; the latter proves `compare_arms` metric
+/// extraction loses no values and misorders none.
+/// Uses the retention metric (which really moves with dungeon monster
+/// defense = how far the player can clear) to cover the paired t interval,
+/// not a degenerate point estimate. Note (this working point, not a
+/// universal causal): under the full retune, dungeon monster attack/defense
+/// both start above the player's initial values, and pick_tier gate ②
+/// (incoming=rounds·p_hit_monster·dmg_in, dmg_in includes m_attack) picks a
+/// clearable tier by power — yet in practice the per-replicate retention_d7
+/// for m_attack 10 vs 120 is bit-identical (retention is dominated by
+/// defense/clear-difficulty), so this test perturbs via m_defense for real
+/// variance; at a different working point (e.g. weak monsters) m_attack can
+/// re-enter the retention driver, so this must not be read as a universal
+/// "attack doesn't affect retention" causal claim.
 #[test]
 fn ab_compare_matches_kernel_on_cli_arms() {
     let dir = scratch("st-ab-retention");
@@ -192,7 +213,8 @@ fn ab_compare_matches_kernel_on_cli_arms() {
         |m_defense: i64| format!("{base}model:\n  dungeon:\n    m_defense: {m_defense}\n");
     const R: u32 = 12;
 
-    // CLI 端:两份候选 YAML 各真跑一遍,留下原始逐 replicate 值
+    // CLI side: really run both candidate YAMLs once, leaving the raw
+    // per-replicate values
     let mut cli = Vec::new();
     for (name, defense) in [("a", 50i64), ("b", 120i64)] {
         let y = arm_yaml(defense);
@@ -219,7 +241,8 @@ fn ab_compare_matches_kernel_on_cli_arms() {
         cli.push((y, rep));
     }
 
-    // wasm 端:同一份候选 YAML 自己跑,逐 replicate 与 CLI 一致(含 config_hash)
+    // wasm side: the same candidate YAMLs run themselves, per-replicate
+    // equal to the CLI (including config_hash)
     let (ra_cli, rb_cli) = (&cli[0].1, &cli[1].1);
     let ra_web = sandtable_wasm::run_simulation_native(&cli[0].0, R).unwrap();
     let rb_web = sandtable_wasm::run_simulation_native(&cli[1].0, R).unwrap();
@@ -232,7 +255,8 @@ fn ab_compare_matches_kernel_on_cli_arms() {
         "arm_b 逐 replicate 一致"
     );
 
-    // 三方一致:wasm 桥接 ≡ 内核 compare 直接吃 CLI 的原始值
+    // Three-way equality: the wasm bridge ≡ kernel compare fed the CLI's
+    // raw values directly
     let web = sandtable_wasm::ab_compare_native(
         &cli[0].0,
         &cli[1].0,
@@ -267,7 +291,8 @@ fn ab_compare_matches_kernel_on_cli_arms() {
         }
     }
 
-    // 这次确实走了配对 t 区间,不是退化的点估计:区间宽度 > 0 且臂内有波动
+    // This really went through the paired t interval, not a degenerate point
+    // estimate: interval width > 0 and within-arm variance present
     let lo = web["diff_ci95_lo"].as_f64().unwrap();
     let hi = web["diff_ci95_hi"].as_f64().unwrap();
     let mean = web["diff_mean"].as_f64().unwrap();

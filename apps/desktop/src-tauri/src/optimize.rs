@@ -1,12 +1,16 @@
-//! 寻优与代理命令域(桌面壳):扫描优化 + 随机森林训练 / 预测。
+//! Optimization and surrogate command domain (desktop shell): sweep
+//! optimization + random-forest training / prediction.
 
 use crate::sim::check_sweep_budget;
 
-/// 进化寻优(桌面命令):内核单次调用跑完整体 种群 × 代 寻优,与 CLI
-/// `optimize` 同源,返回 spec / evaluated / total_sims / best / best_fitness /
-/// history / all / front0(CLI opt.json 同构)。桌面 native 无 Web 预算门
-/// (更大寻优本就是桌面定位),但按 [`crate::sim::MAX_DESKTOP_SIM_WORK`] 收紧
-/// 驻留内存 / 总工作量;浏览器路径的预算红线在 wasm `optimize_native` 单点拦截。
+/// Evolutionary optimization (desktop command): one kernel call runs the
+/// whole population × generations optimization, same source as CLI
+/// `optimize`, returning spec / evaluated / total_sims / best /
+/// best_fitness / history / all / front0 (isomorphic with CLI opt.json).
+/// Desktop native has no Web budget gate (larger optimizations are exactly
+/// the desktop's role), but resident memory / total work are tightened via
+/// [`crate::sim::MAX_DESKTOP_SIM_WORK`]; the browser path's budget red line
+/// is intercepted at the single point of wasm `optimize_native`.
 #[tauri::command]
 pub(crate) fn optimize(yaml: String) -> Result<serde_json::Value, String> {
     let (cfg, spec) =
@@ -19,9 +23,12 @@ pub(crate) fn optimize(yaml: String) -> Result<serde_json::Value, String> {
     serde_json::to_value(result).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 代理训练(桌面命令):已跑候选结果 → 随机森林;训练账(入训/排除,
-/// 内核过滤口径)与特征重要性由内核算出,模型全量 JSON 原样回传预测用。
-/// 与 wasm surrogate_train 同构(零额外仿真;代理只读 sweep 产物,不进仿真路径)。
+/// Surrogate training (desktop command): already-run candidate results →
+/// random forest; the training ledger (admitted / excluded, the kernel's
+/// filtering convention) and feature importance are computed by the kernel,
+/// and the full model JSON is passed back as-is for prediction. Isomorphic
+/// with wasm surrogate_train (zero extra simulation; the surrogate only
+/// reads sweep products and never enters the simulation path).
 #[tauri::command]
 pub(crate) fn surrogate_train(
     results_json: String,
@@ -58,9 +65,12 @@ pub(crate) fn surrogate_train(
     }))
 }
 
-/// 代理预测(桌面命令):模型 + 参数点 → 森林均值 + 树间分歧包络。
-/// 树间分歧是描述性散布(全部树各自预测的 min/max),不是统计置信区间
-/// (字段名不带 ci/confidence/interval),前端不得画成置信带。
+/// Surrogate prediction (desktop command): model + parameter point →
+/// forest mean + cross-tree divergence envelope. Cross-tree divergence is
+/// descriptive scatter (min/max over every tree's own prediction), not a
+/// statistical confidence interval (field names carry no
+/// ci/confidence/interval); the frontend must not draw it as a confidence
+/// band.
 #[tauri::command]
 pub(crate) fn surrogate_predict(
     model_json: String,
@@ -68,7 +78,8 @@ pub(crate) fn surrogate_predict(
 ) -> Result<serde_json::Value, String> {
     let model: sandtable_core::surrogate::RandomForest = serde_json::from_str(&model_json)
         .map_err(|e| format!("参数错误: 代理模型解析失败: {e}"))?;
-    // model.json 是外部输入面:回读先校验(特征下标越界会在预测时 panic)
+    // model.json is an external input surface: validate on read-back (an
+    // out-of-range feature index would panic during prediction)
     model.validate().map_err(|e| format!("参数错误: {e}"))?;
     let params: std::collections::BTreeMap<String, f64> =
         serde_json::from_str(&params_json).map_err(|e| format!("参数错误: 参数点解析失败: {e}"))?;

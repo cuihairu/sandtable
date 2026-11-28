@@ -1,17 +1,23 @@
-//! WebAssembly 薄绑定(文档 08/18 章:Phase 6)。
+//! WebAssembly thin bindings (doc ch. 08/18: Phase 6).
 //!
-//! 纪律:**不放仿真逻辑**——只转发 sandtable-core(load → validate → run),
-//! 输出与 CLI `simulate` 的 report.json 同构(`{meta, results}`,另附
-//! `days_csv` 与 CLI 写盘产物逐字节一致,文档 09 章),统计等价
-//! 由 CLI 侧等价测试锁死。meta 只带版本字段;`generated_at_unix`/`git_sha`
-//! 是环境字段,由前端构建注入,不在绑定层伪造。
+//! Discipline: **no simulation logic here** — pure forwarding to
+//! sandtable-core (load → validate → run). The output is isomorphic to the
+//! CLI `simulate` report.json (`{meta, results}`, plus `days_csv` which is
+//! byte-identical to the CLI's on-disk artifact, doc ch. 09); statistical
+//! equivalence is pinned down by the CLI-side equivalence tests. meta only
+//! carries version fields; `generated_at_unix`/`git_sha` are environment
+//! fields injected by the frontend build, never fabricated in the binding
+//! layer.
 //!
-//! Web 定位小中型仿真(文档 09 章:WASM 内存 4GB 上限、单线程),
-//! replicates 上限 64,更大的实验引导走 CLI / 桌面。
+//! The web targets small-to-mid simulations (doc ch. 09: 4 GB WASM memory
+//! ceiling, single-threaded), replicates capped at 64; larger experiment
+//! drives go through the CLI / desktop.
 //!
-//! 参数扫描(文档 12/14/15 章)同为薄转发:sweep_plan / sweep_candidate /
-//! sweep_recommend 与 CLI sweep / recommend 同源;单线程下候选并行不可用,
-//! 由 JS 逐候选驱动、候选间让出主线程(见 sweep 段注释)。
+//! Parameter sweeps (doc ch. 12/14/15) are likewise thin forwarding:
+//! sweep_plan / sweep_candidate / sweep_recommend share the same source as
+//! the CLI sweep / recommend. Single-threaded means candidate parallelism is
+//! unavailable — JS drives candidates one by one and yields the main thread
+//! between candidates (see the sweep section comments).
 
 mod compare;
 mod kpi;
@@ -32,7 +38,7 @@ pub use validate::{validate_config, validate_config_native};
 #[cfg(test)]
 mod tests {
     use super::*;
-    // 显式 use 优先于 prelude 的 glob(wasm-bindgen 会导出 core 别名,须显式声明遮蔽回核心 crate)
+    // Explicit use wins over the prelude glob (wasm-bindgen exports a core alias; declare it explicitly to shadow back to the core crate)
     use sandtable_core as core;
     use serde_json::json;
 
@@ -60,8 +66,10 @@ mod tests {
 
     #[test]
     fn validate_accepts_experiment_yaml_executors_do_not() {
-        // 前端提交纪律:送达的输入快照(含 sweep 节)整份过校验通道。
-        // sweep 节摘出后 config_hash 与只写基础配置的版本同源。
+        // Frontend submission discipline: the delivered input snapshot
+        // (including the sweep section) goes through the validation channel
+        // in full. With the sweep section stripped, config_hash matches the
+        // version computed from the base config alone.
         let base = validate_config_native(YAML).unwrap();
         let experiment = YAML.to_string()
             + "sweep:\n  mode: grid\n  replicates: 2\n  parameters:\n"
@@ -74,7 +82,7 @@ mod tests {
             v["config_hash"], base["config_hash"],
             "sweep 节不进配置身份"
         );
-        // 执行入口不变:run_simulation 只收场景 YAML,实验节照旧拦截
+        // Execution entry unchanged: run_simulation only accepts scenario YAML; the experiment section is still rejected
         let err = run_simulation_native(&experiment, 2).unwrap_err();
         assert!(err.contains("未知参数"), "执行入口不吞实验节:{err}");
     }
@@ -96,27 +104,27 @@ mod tests {
 
     #[test]
     fn param_apply_uses_kernel_addressing_and_revalidates() {
-        // 正常应用:回读值 = 应用的值,hash 是 64 位十六进制
+        // Normal apply: read-back value = applied value; hash is 64 hex chars
         let ok = param_apply_native(YAML, "model.warrior.attack", 250.0).unwrap();
         assert_eq!(ok["value"].as_f64(), Some(250.0));
         assert_eq!(ok["path"], "model.warrior.attack");
         assert_eq!(ok["config_hash"].as_str().unwrap().len(), 64, "SHA-256 hex");
-        // 同值重放不改 hash(应用是幂等写)
+        // Re-applying the same value keeps the hash (apply is an idempotent write)
         let replay = param_apply_native(YAML, "model.warrior.attack", 100.0).unwrap();
         assert_ne!(
             replay["config_hash"], ok["config_hash"],
             "不同值必不同 hash"
         );
-        // 未知路径:带相近路径建议,配置错误前缀
+        // Unknown path: carries a near-miss suggestion, config-error prefix
         let e = param_apply_native(YAML, "model.warrior.atk", 1.0).unwrap_err();
         assert!(e.starts_with("配置错误") && e.contains("未知参数"), "{e}");
-        // 非数值槽:不可数值扫描
+        // Non-numeric slot: not numeric-sweepable
         let e2 = param_apply_native(YAML, "scenario.duration", 30.0).unwrap_err();
         assert!(e2.contains("该参数不是数值"), "{e2}");
-        // 非法类型/范围:u32 为负
+        // Invalid type/range: negative u32
         let e3 = param_apply_native(YAML, "scenario.population", -1.0).unwrap_err();
         assert!(e3.contains("不能为负"), "{e3}");
-        // 显式性契约:未配置 loot 时应用 rate_mult 物化半配置 loot,重验即在编辑期报错
+        // Explicitness contract: with loot unconfigured, applying rate_mult materializes a half-configured loot; revalidation then errors at edit time
         let e4 = param_apply_native(YAML, "model.loot.rate_mult", 2.0).unwrap_err();
         assert!(e4.contains("on_victory"), "{e4}");
     }
@@ -141,7 +149,7 @@ mod tests {
         assert_eq!(out["metric"], "win_rate");
         assert_eq!(out["arm_a"]["n"], 6);
         assert_eq!(out["arm_b"]["n"], 6);
-        // 配对差均值 = B 均值 − A 均值(内核直出,前端不重算)
+        // Paired diff mean = B mean − A mean (kernel-computed; the frontend never recomputes)
         let mean = |v: &serde_json::Value| -> f64 {
             v["results"]
                 .as_array()
@@ -153,7 +161,7 @@ mod tests {
         };
         let expected = mean(&b) - mean(&a);
         assert!((out["diff_mean"].as_f64().unwrap() - expected).abs() < 1e-9);
-        // verdict 是内核三值之一(序列化为枚举名)
+        // verdict is one of the kernel's three values (serialized as the enum name)
         assert!(
             ["BHigher", "AHigher", "NoDifference"].contains(&out["verdict"].as_str().unwrap()),
             "{out}"
@@ -170,25 +178,25 @@ mod tests {
         let b = run_simulation_native(cand_yaml, 4).unwrap();
         let a_json = &a["results"].to_string();
         let b_json = &b["results"].to_string();
-        // 未知指标 → 参数错误 + 可选清单
+        // Unknown metric → param error + available list
         let e = ab_compare_native(YAML, YAML, "winrate", a_json, a_json).unwrap_err();
         assert!(e.starts_with("参数错误") && e.contains("win_rate"), "{e}");
-        // 种子错位 → CRN 成对前提破坏,配置错误
+        // Seed mismatch → CRN pairing precondition broken; config error
         let e = ab_compare_native(YAML, cand_yaml, "win_rate", a_json, b_json).unwrap_err();
         assert!(
             e.starts_with("配置错误") && e.contains("base_seed 不一致"),
             "{e}"
         );
-        // results JSON 解析失败 → 参数错误
+        // results JSON parse failure → param error
         let e = ab_compare_native(YAML, YAML, "win_rate", "[{\"win_rate\":", a_json).unwrap_err();
         assert!(
             e.starts_with("参数错误") && e.contains("base 臂结果解析失败"),
             "{e}"
         );
-        // 指标在某臂不可用(3d 配置没有 retention_d7)→ 配置错误,不静默跳过
+        // Metric unavailable in one arm (a 3d config has no retention_d7) → config error, never silently skipped
         let e = ab_compare_native(YAML, YAML, "retention_d7", a_json, a_json).unwrap_err();
         assert!(e.starts_with("配置错误") && e.contains("不可用"), "{e}");
-        // replicate 不等长 → 配置错误
+        // Unequal replicate counts → config error
         let two = run_simulation_native(YAML, 2).unwrap();
         let e = ab_compare_native(YAML, YAML, "win_rate", a_json, &two["results"].to_string())
             .unwrap_err();
@@ -209,15 +217,15 @@ mod tests {
             "当前生效值,不是注册表 default"
         );
         assert_eq!(vals["model.warrior.attack"].as_f64(), Some(250.0));
-        // 未配置 loot → 内核真实生效缺省 1.0(read_numeric unwrap_or)
+        // Unconfigured loot → the kernel's effective default 1.0 (read_numeric unwrap_or)
         assert_eq!(vals["model.loot.rate_mult"].as_f64(), Some(1.0));
-        // 非数值槽缺键 ≠ 0
+        // Non-numeric slots: missing key ≠ 0
         assert!(vals.get("scenario.duration").is_none());
         assert!(vals.get("model.loot.tables").is_none());
         assert!(vals.get("model.formulas.xp_needed").is_none());
-        // 数值注册路径全覆盖:66 − 7 非数值 = 59
+        // Full coverage of numeric registry paths: 66 − 7 non-numeric = 59
         assert_eq!(vals.as_object().unwrap().len(), 59);
-        // 非法配置报配置错误(与 validate_config 同前缀)
+        // Invalid config reports a config error (same prefix as validate_config)
         let err =
             param_values_native("schema_version: '1'\nscenario: {population: -5}\n").unwrap_err();
         assert!(err.starts_with("配置错误"), "{err}");
@@ -225,7 +233,7 @@ mod tests {
 
     #[test]
     fn u64_beyond_safe_integer_is_lossless_or_rejected() {
-        // 读:超出 2^53−1 的 seed 以十进制字符串无损表达,不经 f64 舍入
+        // Read: a seed beyond 2^53−1 is expressed losslessly as a decimal string, no f64 rounding
         let big = 9_007_199_254_740_993u64; // 2^53 + 1
         let yaml = format!(
             "schema_version: '1'\nscenario: {{population: 40, duration: '3d', seed: {big}}}\n"
@@ -236,13 +244,13 @@ mod tests {
             json!(big.to_string()),
             "越界 u64 读 = 字符串无损表达"
         );
-        // 读:安全范围内的 seed 仍是数字
+        // Read: an in-range seed stays a number
         let small = param_values_native(YAML).unwrap();
         assert_eq!(small["scenario.seed"], json!(7), "范围内 u64 读 = 数字");
-        // 写:越界值明确拒绝,不静默舍入
+        // Write: out-of-range values are rejected explicitly, never silently rounded
         let e = param_apply_native(YAML, "scenario.seed", big as f64).unwrap_err();
         assert!(e.contains("2^53−1") && e.contains("不静默舍入"), "{e}");
-        // 写:pity_hard 同门(未配置 gacha 时 get_or_insert 后仍要先过安全整数门)
+        // Write: pity_hard passes the same gate (with gacha unconfigured, get_or_insert still must clear the safe-integer gate first)
         let e2 =
             param_apply_native(YAML, "model.gacha.pity_hard", 9_100_000_000_000_000.0).unwrap_err();
         assert!(e2.contains("2^53−1"), "{e2}");
@@ -250,8 +258,8 @@ mod tests {
 
     #[test]
     fn kpi_availability_comes_from_kernel_rules() {
-        // 3 天 + 无 gacha/loot:d3(需 ≥3 之内可用?days=3 满足 d3)——
-        // d7 与 gacha、loot 三项不可用,reason 是内核原文
+        // 3 days + no gacha/loot: d3 available (requires ≥3; days=3 satisfies d3) —
+        // d7, gacha and loot are the three unavailable items; reason is verbatim kernel text
         let yaml = "schema_version: '1'\nscenario: {population: 40, duration: '3d', seed: 7}\n";
         let out = kpi_availability_native(yaml).unwrap();
         let items = out.as_array().unwrap();
@@ -271,7 +279,7 @@ mod tests {
                 it["reason"]
             );
         }
-        // 7 天 + gacha + loot 齐备 → 空数组 = 全部可用
+        // 7 days + gacha + loot all present → empty array = everything available
         let full = concat!(
             "schema_version: '1'\n",
             "scenario: {population: 40, duration: '7d', seed: 7}\n",
@@ -294,7 +302,7 @@ mod tests {
 
     #[test]
     fn kpi_validate_and_eval_bridge_shape_and_red_lines() {
-        // 校验只编译:回传白名单全集 + 表达式实际引用的变量(声明序去重)
+        // Validation compiles only: returns the full whitelist plus the variables the expression actually references (deduped in declaration order)
         let v = kpi_validate_native("max(win_rate, win_rate) * retention_d7").unwrap();
         assert_eq!(v["used_vars"], json!(["retention_d7", "win_rate"]));
         assert_eq!(
@@ -302,7 +310,7 @@ mod tests {
             json!(core::kpi_custom::kpi_var_names()),
             "白名单 = 内置指标名全集(与 CSV 列名同口径)"
         );
-        // 校验失败走配置错误通道并点名具体变量;常量表达式没有运行口径
+        // Validation failure takes the config-error channel and names the variable; constant expressions have no runtime metric semantics
         let e = kpi_validate_native("win_rates * 2").unwrap_err();
         assert!(e.contains("配置错误") && e.contains("win_rates"), "{e}");
         assert!(
@@ -312,7 +320,7 @@ mod tests {
             "常量表达式必须拒绝"
         );
 
-        // 求值:7 天配置上 d7 有值,同名表达式与内置指标逐值一致
+        // Eval: on a 7-day config d7 has values; the same-named expression must match the built-in metric value for value
         let week = "schema_version: '1'\nscenario: {population: 40, duration: '7d', seed: 7}\n";
         let sim = run_simulation_native(week, 3).unwrap();
         let out = kpi_eval_native("retention_d7", &sim["results"].to_string()).unwrap();
@@ -336,7 +344,7 @@ mod tests {
         assert_eq!(out["schema_version"], core::kpi_custom::KPI_SCHEMA_VERSION);
         assert_eq!(out["sd_method"], core::experiment::DAILY_SD_METHOD);
 
-        // 红线一:单次运行不得套统计区间
+        // Hard rule 1: a single run must never get a statistical interval
         let single = serde_json::to_string(&[sim["results"][0].clone()]).unwrap();
         let one = kpi_eval_native("retention_d7", &single).unwrap();
         assert_eq!(one["n_used"], 1);
@@ -347,7 +355,7 @@ mod tests {
         );
         assert_eq!(one["per_replicate"][0].as_f64(), got[0]);
 
-        // 红线二:指标缺席记 None,不填 0(3 天配置下 d7 未定义)
+        // Hard rule 2: an absent metric records None, never 0 (d7 undefined on a 3-day config)
         let short = run_simulation_native(YAML, 2).unwrap();
         let s2 = kpi_eval_native("retention_d7", &short["results"].to_string()).unwrap();
         assert_eq!(s2["n_used"], 0);
@@ -372,13 +380,13 @@ mod tests {
             "字典顺序 = MetricKey::ALL 声明序(与 CSV 列序同序)"
         );
         let get = |id: &str| metrics.iter().find(|m| m["id"] == id).unwrap();
-        // 可用性门槛与内核 unavailable_reason 的分支逐条对应
+        // Availability thresholds map branch-for-branch to the kernel's unavailable_reason
         assert_eq!(get("retention_d7")["days_required"], 7);
         assert_eq!(get("retention_d3")["days_required"], 3);
         assert_eq!(get("win_rate")["days_required"], 0);
         assert_eq!(get("gacha_pulls_to_hit")["requires_gacha"], true);
         assert_eq!(get("loot_gold_per_player")["requires_loot"], true);
-        // 量纲与可空口径(显示层换算的唯一依据)
+        // Units and nullability conventions (the sole basis for display-layer conversions)
         assert_eq!(get("win_rate")["kind"].as_str(), Some("ratio"));
         assert_eq!(get("churn_rate")["kind"].as_str(), Some("ratio"));
         assert_eq!(get("gold_per_player")["kind"].as_str(), Some("value"));
@@ -423,8 +431,8 @@ mod tests {
         assert!(e.contains("上限"), "{e}");
     }
 
-    // —— 参数扫描(文档 12/14/15 章)——
-    // 单轴 attack 网格 90..=110 步 10(3 候选),win_rate 硬约束恒可行 [0,1]。
+    // —— Parameter sweep (doc ch. 12/14/15) ——
+    // Single-axis attack grid 90..=110 step 10 (3 candidates); the win_rate hard constraint is always feasible on [0,1].
     const EXP_YAML: &str = concat!(
         "schema_version: '1'\n",
         "scenario: {population: 40, duration: '3d', seed: 7}\n",
@@ -446,7 +454,7 @@ mod tests {
         assert_eq!(v["candidates"][0]["model.warrior.attack"], 90.0);
         assert_eq!(v["targets"][0]["metric"], "win_rate");
 
-        // ST-AUD-01:R=1 单点无法给置信区间,覆盖到 1 必须拒绝(全入口 R≥2)。
+        // ST-AUD-01: R=1 is a single point and cannot yield a confidence interval; covering down to 1 must be rejected (R≥2 at every entry).
         let e = sweep_plan_native(EXP_YAML, 1).unwrap_err();
         assert!(e.contains("replicates 必须 ≥ 2"), "{e}");
 
@@ -472,8 +480,8 @@ mod tests {
         assert!(e.contains("预算"), "{e}");
     }
 
-    // Random 模式(文档 12 章):采样数 = samples,采样流与 base_seed 绑定,
-    // 同配置同采样(sweep_plan 输出可复现)。
+    // Random mode (doc ch. 12): sample count = samples; the sampling stream is
+    // bound to base_seed — same config, same samples (sweep_plan output reproducible).
     const EXP_YAML_RANDOM: &str = concat!(
         "schema_version: '1'\n",
         "scenario: {population: 40, duration: '3d', seed: 7}\n",
@@ -498,16 +506,16 @@ mod tests {
             assert!((90.0..=110.0).contains(&x), "采样落在 [min, max]:{x}");
         }
         assert_eq!(v["sims"], 10);
-        // 同配置同采样:两次 plan 候选逐值一致
+        // Same config, same samples: two plans produce value-identical candidates
         let v2 = sweep_plan_native(EXP_YAML_RANDOM, 0).unwrap();
         assert_eq!(v["candidates"], v2["candidates"]);
-        // samples 缺省(grid YAML 无 samples 键)走 grid 分支不受影响
+        // samples absent (grid YAML has no samples key) takes the grid branch, unaffected
         let g = sweep_plan_native(EXP_YAML, 0).unwrap();
         assert_eq!(g["mode"], "grid");
     }
 
-    // 双轴网格:笛卡尔积 = 3×3 = 9 候选(Web 联合可行域矩阵的数据源,
-    // docs 22 后续项)。
+    // Two-axis grid: Cartesian product = 3×3 = 9 candidates (data source for
+    // the web joint-feasibility matrix; a follow-up docs 22 item).
     #[test]
     fn sweep_plan_two_axis_cartesian() {
         let yaml2 = concat!(
@@ -526,7 +534,7 @@ mod tests {
         let cands = v["candidates"].as_array().unwrap();
         assert_eq!(cands.len(), 9, "3 × 3 笛卡尔积");
         assert_eq!(v["sims"], 36);
-        // 两轴键都在每个候选里,取值集合恰为格点
+        // Both axis keys appear in every candidate; the value sets are exactly the grid points
         let mut attacks: Vec<f64> = cands
             .iter()
             .map(|c| c["model.warrior.attack"].as_f64().unwrap())
@@ -540,15 +548,16 @@ mod tests {
             .collect();
         hits.sort_by(|a, b| a.partial_cmp(b).unwrap());
         hits.dedup();
-        // min + k·step 有固有浮点漂移(0.9 + 0.05),近似比较
+        // min + k·step has inherent float drift (0.9 + 0.05); compare approximately
         assert_eq!(hits.len(), 3);
         for (got, want) in hits.iter().zip([0.9, 0.95, 1.0]) {
             assert!((got - want).abs() < 1e-9, "{got} vs {want}");
         }
     }
 
-    // Latin Hypercube(文档 12 章):serde 名 latin_hypercube,采样数 =
-    // samples,与 Random 同走 wasm 透传(plan 纯转发不改写候选)。
+    // Latin Hypercube (doc ch. 12): serde name latin_hypercube; sample count =
+    // samples, taking the same wasm passthrough as Random (plan is pure
+    // forwarding and never rewrites candidates).
     #[test]
     fn sweep_plan_lhs_passthrough() {
         let yaml = concat!(
@@ -572,7 +581,7 @@ mod tests {
             let x = c["model.warrior.attack"].as_f64().unwrap();
             assert!((90.0..=110.0).contains(&x), "采样落在 [min, max]:{x}");
         }
-        // 同配置同采样可复现
+        // Same config, same samples: reproducible
         let v2 = sweep_plan_native(yaml, 0).unwrap();
         assert_eq!(v["candidates"], v2["candidates"]);
     }
@@ -589,12 +598,12 @@ mod tests {
         );
         assert_eq!(v, serde_json::to_value(want).unwrap(), "与 core 直跑一致");
         assert!(v["status"] == "ok");
-        // 3 天窗口提不出 d14/d30 → 指标少于 ALL,列出的都必须 n = replicates
+        // A 3-day window cannot produce d14/d30 → fewer metrics than ALL; every listed one must have n = replicates
         let stats = v["metric_stats"].as_array().unwrap();
         assert!(stats.len() < core::experiment::MetricKey::ALL.len());
         assert!(stats.iter().all(|s| s[1]["n"] == 2));
 
-        // 配置错误候选照常上报,不静默丢弃(文档 12 章)
+        // Config-error candidates are reported as-is, never silently dropped (doc ch. 12)
         let bad = sweep_candidate_native(EXP_YAML, 2, r#"{"no.such.path": 1.0}"#).unwrap();
         assert!(bad["status"]["config_error"].as_str().is_some());
 
@@ -614,8 +623,9 @@ mod tests {
         let rec = &v["recommendation"];
         assert_eq!(rec["param"], "model.warrior.attack");
         assert_eq!(rec["baseline"], 100.0, "默认 attack 基线");
-        // R=2 + 3 天 toy 配置 CI 宽 → 全部格点 BORDERLINE,无可推荐区间
-        // (ST-AUD-01:退化/宽 CI 不再冒充 PASS)。区间可为 null,但必须给出原因。
+        // R=2 + a 3-day toy config gives wide CIs → every grid point BORDERLINE,
+        // no recommendable interval (ST-AUD-01: degenerate/wide CIs no longer
+        // pose as PASS). The interval may be null, but a reason must be given.
         if rec["interval"].is_array() {
             assert!(rec["interval"].as_array().unwrap().len() == 2, "{rec}");
         } else {
@@ -628,7 +638,7 @@ mod tests {
             core::experiment::MetricKey::ALL.len()
         );
 
-        // MVP 红线:推荐仅单参数轴(与 CLI recommend 同源拒绝)
+        // MVP hard rule: recommendation is single-parameter-axis only (same-source rejection as the CLI recommend)
         let two_axis = EXP_YAML.replace(
             "    model.warrior.attack: {min: 90, max: 110, step: 10}\n",
             "    model.warrior.attack: {min: 90, max: 110, step: 10}\n    model.warrior.defense: {min: 60, max: 80, step: 10}\n",
@@ -637,8 +647,8 @@ mod tests {
         assert!(e.contains("单参数轴"), "{e}");
     }
 
-    // —— 进化寻优 + 代理(文档 12 章自动寻优增量)——
-    // 微型预算:population 4 × (generations 2 + 1) × replicates 1 ≤ 200。
+    // —— Evolutionary optimization + surrogate (doc ch. 12 auto-optimization increment) ——
+    // Tiny budget: population 4 × (generations 2 + 1) × replicates 1 ≤ 200.
     const OPT_YAML: &str = concat!(
         "schema_version: '1'\n",
         "scenario: {population: 20, duration: '3d', seed: 42}\n",
@@ -663,19 +673,19 @@ mod tests {
     fn optimize_evolutionary_shape_and_budget() {
         let v = optimize_native(OPT_YAML).unwrap();
         assert_eq!(v["spec"]["mode"], "evolutionary");
-        // 评估账:population + generations × (population − elite) = 4 + 2×3 = 10
-        // 候选;total_sims = evaluated × replicates(2)= 20。
+        // Evaluation accounting: population + generations × (population − elite)
+        // = 4 + 2×3 = 10 candidates; total_sims = evaluated × replicates (2) = 20.
         assert_eq!(v["evaluated"], 10);
         assert_eq!(v["total_sims"], 20);
         assert_eq!(v["all"].as_array().unwrap().len(), 10);
-        // 逐代统计:初始种群 + 每代一条(共 generations + 1 = 3)
+        // Per-generation stats: initial population + one entry per generation (generations + 1 = 3 total)
         assert_eq!(v["history"].as_array().unwrap().len(), 3);
         assert!(v["best"]["values"].is_object());
         assert!(v["best_fitness"]["hard_pass"].is_u64());
-        // evolutionary 模式不产出前沿(front0 恒空),与 pareto 模式互斥
+        // evolutionary mode produces no front (front0 always empty), mutually exclusive with pareto mode
         assert!(v["front0"].as_array().unwrap().is_empty());
 
-        // 预算超限拒绝:种群 × (代数+1) × replicates 远超 Web 预算
+        // Over-budget rejection: population × (generations+1) × replicates far exceeds the web budget
         let big = OPT_YAML.replace(
             "  population: 4\n  generations: 2\n",
             "  population: 200\n  generations: 10\n",
@@ -683,7 +693,7 @@ mod tests {
         let e = optimize_native(&big).unwrap_err();
         assert!(e.contains("Web 预算"), "{e}");
 
-        // 与扫描互斥:两种实验形态不能同文件
+        // Mutually exclusive with sweep: the two experiment forms cannot share a file
         let dual = concat!(
             "schema_version: '1'\n",
             "scenario: {population: 20, duration: '3d', seed: 42}\n",
@@ -695,10 +705,10 @@ mod tests {
             "sweep 与 optimize 同文件必须拒绝"
         );
 
-        // 扫描实验文件传给寻优:内核按互斥规则如实拒绝(不静默当寻优跑)
+        // A sweep experiment file fed to optimize: the kernel rejects it faithfully by the exclusivity rule (never silently runs it as an optimization)
         let e = optimize_native(EXP_YAML).unwrap_err();
         assert!(e.contains("不能同时含"), "{e}");
-        // 纯场景文件(无 sweep 也无 optimize 节):点名缺 optimize 节
+        // A pure scenario file (no sweep, no optimize section): names the missing optimize section
         let e = optimize_native(YAML).unwrap_err();
         assert!(e.contains("缺少 optimize 节"), "{e}");
     }
@@ -714,7 +724,7 @@ mod tests {
         assert_eq!(v["spec"]["mode"], "pareto");
         let front = v["front0"].as_array().unwrap();
         assert!(!front.is_empty(), "pareto 模式前沿 0 非空");
-        // 前沿成员必须同时产出两个目标(否则不进比较)
+        // Front members must produce both objectives (otherwise they never enter the comparison)
         for point in front {
             let stats = point["metric_stats"].as_array().unwrap();
             let names: Vec<&str> = stats.iter().map(|s| s[0].as_str().unwrap()).collect();
@@ -723,13 +733,13 @@ mod tests {
                 "{names:?}"
             );
         }
-        // best = 前沿 0 中拥挤距离最大者(代表点),必须落在前沿内
+        // best = the largest-crowding-distance member of front 0 (the representative point); it must lie on the front
         assert!(v["best"].is_object());
     }
 
     #[test]
     fn surrogate_train_and_predict_report_tree_disagreement_not_ci() {
-        // 训练集 = 扫描真跑产物(代理只读 sweep 产物,零额外仿真)
+        // Training set = real sweep artifacts (the surrogate only reads sweep output, zero extra simulations)
         let (cfg, spec) = core::scenario::load_experiment_str(EXP_YAML).unwrap();
         let results: Vec<_> = spec
             .plan(cfg.base_seed)
@@ -760,16 +770,16 @@ mod tests {
         );
         assert_eq!(p["trees"], 20);
         assert_eq!(p["metric"], "win_rate");
-        // 红线:代理预测输出不得携带置信区间语义字段(下游会据此画置信带)
+        // Hard rule: surrogate predictions must not carry confidence-interval-semantic fields (downstream would draw confidence bands from them)
         let text = serde_json::to_string(&p).unwrap();
         for bad in ["\"ci", "ci95", "confidence", "interval", "band"] {
             assert!(!text.contains(bad), "树间分歧不得标成置信区间:{text}");
         }
 
-        // 缺特征:内核报错,不静默补 0
+        // Missing feature: kernel errors out, never silently fills 0
         let e = surrogate_predict_native(&model_json, "{}").unwrap_err();
         assert!(e.contains("缺少特征"), "{e}");
-        // 未知指标 / 超参非法 / 空训练集:配置与参数错误通道如实回传
+        // Unknown metric / invalid hyperparameters / empty training set: faithfully returned through the config- and param-error channels
         assert!(
             surrogate_train_native(&results_json, "not_a_metric", 20, 6, 2, 7)
                 .unwrap_err()
@@ -779,7 +789,7 @@ mod tests {
         let empty = serde_json::to_string(&Vec::<core::sweep::CandidateResult>::new()).unwrap();
         assert!(surrogate_train_native(&empty, "win_rate", 20, 6, 2, 7).is_err());
 
-        // 配置错误候选不入训练,排除账如实回传
+        // Config-error candidates stay out of training; the exclusion accounting is returned as-is
         let with_bad = {
             let mut rows = results.clone();
             rows.push(core::sweep::CandidateResult {
@@ -795,10 +805,11 @@ mod tests {
         assert_eq!(v2["excluded"], 1, "配置错误候选被内核过滤并计入排除账");
     }
 
-    // —— 逐日跨 replicate 聚合(native 桥,P2 内核导出面)——
+    // —— Per-day cross-replicate aggregation (native bridge, P2 kernel export surface) ——
 
-    /// 双错误通道:results JSON 解析失败走参数错误;replicates < 2 走配置
-    /// 错误(单次运行不得套置信带,内核原文透传)。
+    /// Dual error channels: results JSON parse failure takes the param error;
+    /// replicates < 2 takes config error (a single run must not get a
+    /// confidence band; kernel text passed through verbatim).
     #[test]
     fn daily_aggregate_rejects_bad_json_and_single_replicate() {
         let e = daily_aggregate_native("not-json").unwrap_err();
@@ -814,8 +825,10 @@ mod tests {
         );
     }
 
-    /// 桥输出与内核直出逐值一致(纯转发纪律,与 run_matches_core_values 同源);
-    /// 形状红线:第 1 天 inflation 整键缺席(缺席 ≠ 0),n = replicates。
+    /// Bridge output matches the kernel's direct output value for value (pure
+    /// forwarding discipline, same source as run_matches_core_values);
+    /// shape hard rule: day 1 inflation is absent as a whole key (absent ≠ 0),
+    /// n = replicates.
     #[test]
     fn daily_aggregate_matches_core_and_day0_has_no_inflation() {
         let sim = run_simulation_native(YAML, 3).unwrap();
@@ -839,8 +852,10 @@ mod tests {
         );
     }
 
-    /// 日集取交:某 replicate 缺尾日 → 公共天数裁剪,交外天数如实入
-    /// trimmed_days + trim_warning,不静默补齐(内核契约的桥面透传)。
+    /// Day-set intersection: a replicate missing its final day → trim to the
+    /// common days; days outside the intersection go into trimmed_days +
+    /// trim_warning as-is, never silently padded (bridge passthrough of the
+    /// kernel contract).
     #[test]
     fn daily_aggregate_trims_to_common_days_with_warning() {
         let sim = run_simulation_native(YAML, 3).unwrap();
@@ -863,10 +878,11 @@ mod tests {
         assert!(warn.contains("取交") && warn.contains("3"), "{warn}");
     }
 
-    // —— KPI 域守卫分支(native 错误通道)——
+    // —— KPI domain guard branches (native error channels) ——
 
-    /// 可用性入口的 load 臂:YAML 非法走配置错误通道,与 validate_config
-    /// 同前缀(前端 classifyWasmError 依赖此通道约定)。
+    /// Load arm of the availability entry: invalid YAML takes the config-error
+    /// channel, same prefix as validate_config (the frontend's
+    /// classifyWasmError depends on this channel convention).
     #[test]
     fn kpi_availability_load_error_uses_config_channel() {
         let e = kpi_availability_native("schema_version: '1'\nscenario: {population: -5}\n")
@@ -874,8 +890,9 @@ mod tests {
         assert!(e.starts_with("配置错误"), "{e}");
     }
 
-    /// 求值入口的解析臂:results JSON 非法走参数错误通道,点名逐 replicate
-    /// 解析失败(与 kpi_eval 的 JsValue 包装共享同一 native 体)。
+    /// Parse arm of the eval entry: invalid results JSON takes the param-error
+    /// channel, naming the per-replicate parse failure (shares the same native
+    /// body as kpi_eval's JsValue wrapper).
     #[test]
     fn kpi_eval_rejects_bad_results_json_as_param_error() {
         let e = kpi_eval_native("win_rate", "not-json").unwrap_err();
@@ -885,8 +902,10 @@ mod tests {
         );
     }
 
-    /// 求值入口的编译臂:未知变量在内核 compile_checked 处拒绝,走配置错误
-    /// 通道并点名变量(求值前编译,不静默把未知名当 0)。
+    /// Compile arm of the eval entry: unknown variables are rejected at the
+    /// kernel's compile_checked, taking the config-error channel and naming
+    /// the variable (compiled before eval; unknown names are never silently
+    /// treated as 0).
     #[test]
     fn kpi_eval_rejects_unknown_variable_as_config_error() {
         let sim = run_simulation_native(YAML, 2).unwrap();

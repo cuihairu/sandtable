@@ -1,23 +1,25 @@
-//! 成长与留存配置域:升级曲线、公式槽、流失参数、练级产出。
+//! Progression and retention config domain: level-up curve, formula slots,
+//! churn parameters, training payouts.
 
 use serde::{Deserialize, Serialize};
 
-/// 成长常量。
+/// Progression constants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProgressionConfig {
-    /// 升到 level+1 所需 xp:floor(xp_base * level^xp_pow)
+    /// Xp needed to reach level+1: floor(xp_base * level^xp_pow)
     pub xp_base: i64,
     pub xp_pow: f64,
-    /// 每次升级:attack / defense / hp 增量
+    /// Per-level-up increments: attack / defense / hp
     pub level_attack_gain: i64,
     pub level_defense_gain: i64,
     pub level_hp_gain: i64,
-    /// 首次强化的金币成本;之后 cost *= cost_num / cost_den(整数链,确定)
+    /// Gold cost of the first upgrade; thereafter cost *= cost_num / cost_den
+    /// (integer chain, deterministic)
     pub upgrade_cost_base: i64,
     pub upgrade_cost_num: i64,
     pub upgrade_cost_den: i64,
-    /// 每次强化 attack 增量
+    /// Attack increment per upgrade
     pub upgrade_attack_gain: i64,
 }
 
@@ -37,16 +39,19 @@ impl Default for ProgressionConfig {
     }
 }
 
-/// 公式槽(文档 07 章:受控表达式,加载期编译)。
+/// Formula slots (doc ch. 07: controlled expressions, compiled at load
+/// time).
 ///
-/// 每个槽是一个有界表达式;变量白名单与求值顺序见
-/// [`crate::formula::XP_NEEDED_VARS`]。默认值复现硬编码时代的闭式实现,
-/// 指标逐位一致;validate 在加载期编译所有槽,语法 / 白名单错误在此暴露。
+/// Each slot is a bounded expression; see
+/// [`crate::formula::XP_NEEDED_VARS`] for the variable whitelist and
+/// evaluation order. The defaults reproduce the closed-form implementation
+/// of the hard-coded era bit-for-bit in the metrics; validate compiles all
+/// slots at load time, exposing syntax / whitelist errors here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FormulaConfig {
-    /// 升到 level+1 所需经验(截断为 i64)。
-    /// 变量:level、xp_base、xp_pow;默认 `xp_base * level ^ xp_pow`。
+    /// Xp needed to reach level+1 (truncated to i64).
+    /// Variables: level, xp_base, xp_pow; default `xp_base * level ^ xp_pow`.
     pub xp_needed: String,
 }
 
@@ -58,15 +63,15 @@ impl Default for FormulaConfig {
     }
 }
 
-/// 流失机制(文档 13 章:停滞 → 流失概率上升)。
+/// Churn mechanics (doc ch. 13: stall → rising churn probability).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChurnConfig {
-    /// 正常日流失概率
+    /// Normal daily churn probability
     pub p_base: f64,
-    /// 停滞日流失概率(> p_base)
+    /// Stalled-day churn probability (> p_base)
     pub p_stall: f64,
-    /// 连续多少个活跃日无战力增长判为停滞
+    /// Consecutive active days without power growth before judged stalled
     pub stall_days: u32,
 }
 
@@ -80,15 +85,17 @@ impl Default for ChurnConfig {
     }
 }
 
-/// 练级产出面(文档 21 阻力 #4):behavior 各分群 `p_training` 带的动作产出
-/// ——无战斗风险的成长通道,玩家从真实低等级起步的"野怪练级环"替身。
-/// 缺省 None = 无练级环(旧配置语义不变);与 p_training 互相咬合,
-/// 单边给出由 validate 报错。
+/// Training payout surface (doc ch. 21 friction #4): the action payout of
+/// the `p_training` band per behavior cohort — a growth channel with no
+/// combat risk, a stand-in for the "wild-monster grinding loop" for a player
+/// who starts at a real low level. Default None = no training loop (old
+/// config semantics unchanged); interlocks with p_training, and
+/// providing only one side is an error from validate.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct TrainingConfig {
-    /// 每次练级会话经验产出
+    /// Xp payout per training session
     pub xp: i64,
-    /// 每次练级会话金币产出
+    /// Gold payout per training session
     pub gold: i64,
 }

@@ -1,18 +1,25 @@
-//! Sandtable 游戏引擎 Adapter(引擎无关 JSON 契约)。
+//! Sandtable game-engine adapter (engine-agnostic JSON contract).
 //!
-//! 定位(设计文档 §0):沙盘的核心资产是**配置语义**,不是任何引擎的运行时。
-//! 本 crate 把沙盘验证过的语义层以机器可读 JSON 交给引擎侧消费,
-//! 减少「沙盘与实机两套数」的漂移;引擎是消费方,不是同构实现。
+//! Positioning (design doc §0): the sandtable's core asset is its **config
+//! semantics**, not any engine's runtime. This crate hands the sandtable's
+//! validated semantic layer to the engine side as machine-readable JSON,
+//! reducing the drift of "two sets of numbers: sandtable and live build"; the
+//! engine is a consumer, not an isomorphic reimplementation.
 //!
-//! 三个能力面:
-//! - **导出**([`export`] / [`export_from_yaml`] / [`export_json`]):语义层 →
-//!   契约 JSON(`.engine.json`),导出前走 `validate_config` 同源校验;
-//! - **参考导入器**([`importer::load`]):契约 JSON → 校验后的 [`EngineContract`],
-//!   结构与域值双层校验,作为引擎侧接入的参考实现;
-//! - **回流约定**([`backflow_load`] / [`backflow_matches`]):引擎侧运行结果
-//!   回指契约 `config_hash`,供与沙盘分布做 A/B 对照(不写回契约)。
+//! Three capability surfaces:
+//! - **Export** ([`export`] / [`export_from_yaml`] / [`export_json`]):
+//!   semantic layer → contract JSON (`.engine.json`), passing the same-source
+//!   `validate_config` validation first;
+//! - **Reference importer** ([`importer::load`]): contract JSON → validated
+//!   [`EngineContract`], with two-layer structural and domain-value checks —
+//!   the reference implementation for engine-side integration;
+//! - **Backflow conventions** ([`backflow_load`] / [`backflow_matches`]):
+//!   engine-side run results point back to the contract's `config_hash` for
+//!   A/B comparison against sandtable distributions (never written back into
+//!   the contract).
 //!
-//! 契约面、版本纪律与接入三步见仓库 `docs/engine-adapter-design.md` §7。
+//! The contract surface, versioning discipline, and three integration steps
+//! are in the repo's `docs/engine-adapter-design.md` §7.
 
 pub mod backflow;
 pub mod contract;

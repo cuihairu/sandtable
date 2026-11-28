@@ -1,11 +1,13 @@
-//! Adapter 错误类型:配置侧错误透传 core,契约侧错误独立变体。
+//! Adapter error types: config-side errors forward core verbatim; contract-
+//! side errors get their own variants.
 
 use sandtable_core;
 
-/// Adapter 错误。
+/// Adapter error.
 ///
-/// `Config` 是沙盘侧错误(加载 / 校验失败,含 `core::Error` 原文);
-/// `Contract` 是契约 / 回流文件本身的结构或域值问题。
+/// `Config` is a sandtable-side error (load / validation failure, carrying
+/// the `core::Error` verbatim); `Contract` is a structural or domain-value
+/// problem of the contract / backflow file itself.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -14,5 +16,5 @@ pub enum Error {
     Contract(String),
 }
 
-/// Adapter 结果别名。
+/// Adapter result alias.
 pub type Result<T> = std::result::Result<T, Error>;

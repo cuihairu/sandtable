@@ -1,5 +1,6 @@
-//! Parquet 载体回读测试(feature `parquet`,文档 09 章数据契约):
-//! 写出的三个批次可被 Parquet reader 原样读回——换包装,不改语义。
+//! Parquet carrier read-back test (feature `parquet`, doc ch. 09 data
+//! contract): the three written batches must be read back verbatim by a
+//! Parquet reader — new wrapper, same semantics.
 
 #![cfg(feature = "parquet")]
 

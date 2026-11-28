@@ -1,20 +1,25 @@
-//! 比较域(web 绑定):CRN A-B 对照 + 逐日跨 replicate 聚合(native/wasm 入口成对)。
+//! Comparison domain (web bindings): CRN A/B comparison + per-day
+//! cross-replicate aggregation (native/wasm entry pairs).
 
 use wasm_bindgen::prelude::*;
 
-// 显式 use 优先于 prelude 的 glob(wasm-bindgen 会导出 core 别名,须显式声明遮蔽回核心 crate)
+// Explicit use wins over the prelude glob (wasm-bindgen exports a core alias; declare it explicitly to shadow back to the core crate)
 use crate::validate::load;
 use sandtable_core as core;
 
-/// A/B 统计比较(native 纯函数,WB-03.10):双臂 YAML + 双臂**已跑**结果
-/// 数组(results JSON,与 run_simulation 输出的 `results` 字段同构)进内核。
-/// CRN 成对前提(base_seed 一致 / replicate 等长非零)、指标可用性预检、
-/// 逐 replicate extract(None 不 0 填)由 core::experiment::compare_arms
-/// 显式判定,配对统计结论由内核直出,前端不另算(WB-03.11)。
+/// A/B statistical comparison (native pure function, WB-03.10): both arms'
+/// YAML plus both arms' **already-run** result arrays (results JSON,
+/// isomorphic to run_simulation's `results` field) go into the kernel. The
+/// CRN pairing preconditions (matching base_seed / equal-length nonzero
+/// replicates), metric availability pre-check, and per-replicate extract
+/// (None stays None, never 0-filled) are judged explicitly by
+/// core::experiment::compare_arms; the paired statistical verdict comes
+/// straight from the kernel — the frontend never recomputes (WB-03.11).
 ///
-/// 错误通道与既有桥一致(classifyWasmError 直接分类):
-/// - 指标名不在 MetricKey 表、results JSON 解析失败 → `参数错误: `;
-/// - YAML 非法、成对前提破坏、指标在某臂不可用 → `配置错误: `。
+/// Error channels match the existing bridges (classifyWasmError classifies
+/// directly):
+/// - metric name not in the MetricKey table, results JSON parse failure → the param-error channel (see the string literals below);
+/// - invalid YAML, broken pairing preconditions, metric unavailable in one arm → the config-error channel.
 pub fn ab_compare_native(
     base_yaml: &str,
     cand_yaml: &str,
@@ -41,7 +46,7 @@ pub fn ab_compare_native(
     serde_json::to_value(&comparison).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// A/B 统计比较(wasm 入口):JSON 字符串,形状同 [`ab_compare_native`]。
+/// A/B statistical comparison (wasm entry): JSON string, same shape as [`ab_compare_native`].
 #[wasm_bindgen]
 pub fn ab_compare(
     base_yaml: &str,
@@ -57,12 +62,15 @@ pub fn ab_compare(
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// 逐日跨 replicate 聚合(native 纯函数,P2 内核导出面)。
+/// Per-day cross-replicate aggregation (native pure function, P2 kernel
+/// export surface).
 ///
-/// 输入是同一候选多份**已跑** results JSON(与 `run_simulation.results` 同构)。
-/// replicates <2、天数交集裁剪、可选字段缺席、inflation day1 排除与
-/// CI 口径全由 `core::experiment::daily_aggregate_metrics` 判定/计算,
-/// 浏览器前端不得基于单次 days.csv 自算置信带。
+/// Input is several **already-run** results JSON arrays for the same
+/// candidate (isomorphic to `run_simulation.results`). The replicates <2
+/// rule, day-set intersection trimming, optional-field absence, the
+/// inflation day-1 exclusion and the CI convention are all decided/computed
+/// by `core::experiment::daily_aggregate_metrics`; the browser frontend must
+/// never compute its own confidence band from a single days.csv.
 pub fn daily_aggregate_native(results_json: &str) -> Result<serde_json::Value, String> {
     let results: Vec<core::metrics::RunMetrics> = serde_json::from_str(results_json)
         .map_err(|e| format!("参数错误: 逐日聚合结果解析失败: {e}"))?;
@@ -71,7 +79,7 @@ pub fn daily_aggregate_native(results_json: &str) -> Result<serde_json::Value, S
     serde_json::to_value(aggregation).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 逐日跨 replicate 聚合(wasm 入口):JSON 字符串,形状同 [`daily_aggregate_native`]。
+/// Per-day cross-replicate aggregation (wasm entry): JSON string, same shape as [`daily_aggregate_native`].
 #[wasm_bindgen]
 pub fn daily_aggregate(results_json: &str) -> Result<JsValue, JsValue> {
     let v = daily_aggregate_native(results_json).map_err(|e| JsValue::from_str(&e))?;

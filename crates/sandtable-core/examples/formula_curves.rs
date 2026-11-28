@@ -1,21 +1,26 @@
-//! 曲线库生成器(文档 25 章数据源)。
+//! Curve library generator (doc ch. 25 data source).
 //!
-//! 用真实公式求值器(`formula::compile` + `Formula::eval`)对代表性表达式
-//! 采样,输出 SVG 到 `docs/assets/formulas/`(在 VitePress srcRoot 内,构建
-//! 期按资产解析;public/ 的绝对路径 rollup 不收)。文档不手画图:本例子是
-//! 曲线与代码之间的事实源——表达式编译失败即 panic,保证文档展示的语法
-//! 与求值器能力永不漂移。
+//! Samples representative expressions with the real formula evaluator
+//! (`formula::compile` + `Formula::eval`) and writes SVG into
+//! `docs/assets/formulas/` (inside the VitePress srcRoot, resolved as assets
+//! at build time; absolute paths under public/ are not picked up by
+//! rollup). The docs never hand-draw charts: this example is the source of
+//! truth between curves and code — a failed expression compile panics, so
+//! the syntax shown in the docs and the evaluator's capabilities never
+//! drift apart.
 //!
-//! 运行(仓库根):`cargo run -p sandtable-core --example formula_curves`
-//! 产物确定性,可 diff。库本体零文件 I/O(文档 04 章平台边界不变):
-//! 写盘只发生在本例子二进制,不进 lib / wasm 构建。
+//! Run (repo root): `cargo run -p sandtable-core --example formula_curves`
+//! Output is deterministic and diffable. The library itself does zero file
+//! I/O (doc ch. 04 platform boundary unchanged): writing to disk happens
+//! only in this example binary, never in the lib / wasm builds.
 
 use std::fs;
 use std::path::PathBuf;
 
 use sandtable_core::formula;
 
-/// 一条曲线:表达式源码(文档原样展示)+ 线色 + 是否虚线(参考线)。
+/// One curve: expression source (shown verbatim in the docs) + line color +
+/// dashed-or-not (a reference line).
 struct Series {
     expr: &'static str,
     color: &'static str,
@@ -27,7 +32,8 @@ const ORANGE: &str = "#f58518";
 const GREEN: &str = "#54a24b";
 const PURPLE: &str = "#b279a2";
 
-/// 一张图:文件名、标题(英文,图内不依赖 CJK 字形)、定义域、y 上限、曲线组。
+/// One chart: file name, title (English — chart text never depends on CJK
+/// glyphs), domain, y cap, and the curve group.
 struct Figure {
     file: &'static str,
     title: &'static str,
@@ -37,8 +43,10 @@ struct Figure {
 }
 
 const FIGURES: &[Figure] = &[
-    // 增长形态四线对比:线性 / 两次幂 / 指数(常数底幂近似)。
-    // 指数在 x≈58 处越过 x^2,随后一路碾压——长线运营的失控点。
+    // Four-line growth-shape comparison: linear / quadratic / exponential
+    // (constant-base power approximation).
+    // The exponential crosses x^2 near x≈58 and dominates everything after —
+    // the runaway point of long-horizon operation.
     Figure {
         file: "growth.svg",
         title: "Growth shapes: linear / power / exponential",
@@ -67,7 +75,8 @@ const FIGURES: &[Figure] = &[
             },
         ],
     },
-    // 收益递减三型:开方(无界减速)/ 有理式(渐近饱和)/ 几何(半衰饱和)。
+    // Three diminishing-returns shapes: square root (unbounded deceleration) /
+    // rational (asymptotic saturation) / geometric (half-life saturation).
     Figure {
         file: "diminishing.svg",
         title: "Diminishing returns: sqrt / rational / geometric",
@@ -91,8 +100,9 @@ const FIGURES: &[Figure] = &[
             },
         ],
     },
-    // 封顶两型:clamp 硬上限(超线全蒸发)vs 分段折减软上限(超线减半计)。
-    // 虚线为未封顶参考线。
+    // Two cap shapes: clamp hard cap (everything above the line evaporates) vs
+    // piecewise-reduction soft cap (the excess counts at half rate).
+    // The dashed line is the uncapped reference.
     Figure {
         file: "softcap.svg",
         title: "Hard cap (clamp) vs soft cap (piecewise knee)",
@@ -116,7 +126,8 @@ const FIGURES: &[Figure] = &[
             },
         ],
     },
-    // 阶梯量化:10 级一档,虚线为线性参考。
+    // Step quantization: one tier per 10 levels; the dashed line is the
+    // linear reference.
     Figure {
         file: "ladder.svg",
         title: "Tier ladder: floor(x / 10) * 10 vs linear",
@@ -135,7 +146,8 @@ const FIGURES: &[Figure] = &[
             },
         ],
     },
-    // 分段门槛:30 前收益 0,30-60 线性,60 后封顶 120;虚线为线性参考。
+    // Piecewise threshold: zero yield below 30, linear from 30-60, capped at
+    // 120 past 60; the dashed line is the linear reference.
     Figure {
         file: "bracket.svg",
         title: "Threshold bracket via nested ternary",
@@ -156,14 +168,14 @@ const FIGURES: &[Figure] = &[
     },
 ];
 
-// 画布与边距(px)。
+// Canvas and margins (px).
 const W: f64 = 640.0;
 const H: f64 = 360.0;
 const MARGIN_L: f64 = 46.0;
 const MARGIN_R: f64 = 14.0;
 const MARGIN_T: f64 = 34.0;
 const MARGIN_B: f64 = 34.0;
-/// 每条曲线采样点数(区间数)。
+/// Sample points per curve (number of intervals).
 const SAMPLES: usize = 200;
 
 fn sx(x: f64, x_max: f64) -> f64 {
@@ -174,7 +186,7 @@ fn sy(y: f64, y_max: f64) -> f64 {
     H - MARGIN_B - (H - MARGIN_T - MARGIN_B) * y / y_max
 }
 
-/// SVG 文本节点转义(表达式含 < > & 时必须转义)。
+/// SVG text-node escaping (required when expressions contain < > &).
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -199,7 +211,7 @@ fn render(fig: &Figure) -> String {
         "<rect width=\"{W}\" height=\"{H}\" fill=\"#ffffff\"/>\n"
     ));
 
-    // 网格与刻度:两轴各 5 格。
+    // Grid and ticks: 5 cells per axis.
     for i in 0..=5 {
         let gx = fig.x_max * i as f64 / 5.0;
         let px = sx(gx, fig.x_max);
@@ -226,7 +238,7 @@ fn render(fig: &Figure) -> String {
         ));
     }
 
-    // 轴线。
+    // Axis lines.
     s.push_str(&format!(
         "<line x1=\"{MARGIN_L}\" y1=\"{MARGIN_T}\" x2=\"{MARGIN_L}\" y2=\"{}\" stroke=\"#999\"/>\n",
         H - MARGIN_B
@@ -238,13 +250,14 @@ fn render(fig: &Figure) -> String {
         H - MARGIN_B
     ));
 
-    // 标题。
+    // Title.
     s.push_str(&format!(
         "<text x=\"{MARGIN_L}\" y=\"20\" font-size=\"13\" fill=\"#333\">{}</text>\n",
         esc(fig.title)
     ));
 
-    // 曲线:逐点走真实求值器;超出画布的值靠 clip 裁剪,不静默改值。
+    // Curves: every point goes through the real evaluator; values beyond the
+    // canvas are handled by clip, never silently rewritten.
     s.push_str(&format!(
         "<clipPath id=\"plot\"><rect x=\"{MARGIN_L}\" y=\"{MARGIN_T}\" width=\"{}\" height=\"{}\"/></clipPath>\n",
         W - MARGIN_L - MARGIN_R,
@@ -276,7 +289,7 @@ fn render(fig: &Figure) -> String {
     }
     s.push_str("</g>\n");
 
-    // 图例:右上角,线样 + 表达式原文(等宽)。
+    // Legend: top right, line swatch + verbatim expression (monospace).
     for (row, ser) in fig.series.iter().enumerate() {
         let y = MARGIN_T + 14.0 + 16.0 * row as f64;
         s.push_str(&format!(

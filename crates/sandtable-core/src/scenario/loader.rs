@@ -1,6 +1,8 @@
-//! 场景与实验 YAML 的加载纪律(文档 03/07/12 章):注册表树校验 →
-//! schema_version → 反序列化 → 语义校验;实验节(sweep / optimize)摘出
-//! 后各自 spec 逐条查注册表 + 目标可用性预检。
+//! Loading discipline for scenario and experiment YAML (doc ch. 03/07/12):
+//! registry tree validation → schema_version → deserialization → semantic
+//! validation; the experiment sections (sweep / optimize) are extracted and
+//! each spec checks the registry entry by entry, plus a target-availability
+//! precheck.
 
 use serde_yaml_ng::Value;
 
@@ -12,7 +14,7 @@ use crate::Error;
 use super::experiment::{OptimSection, SweepSection};
 use super::file::ScenarioFile;
 
-/// 解析 YAML 场景为内部配置(Model 编译产物)。
+/// Parse YAML scenario text into the internal config (compiled Model).
 pub fn load_str(yaml: &str) -> Result<SimConfig, Error> {
     let root: Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| Error::Config(format!("YAML 解析失败: {e}")))?;
@@ -24,13 +26,18 @@ pub fn load_str(yaml: &str) -> Result<SimConfig, Error> {
     file.into_config()
 }
 
-/// 校验通道加载:普通场景 YAML 与实验 YAML(sweep / optimize 节)同入口。
+/// Validation-channel load: plain scenario YAML and experiment YAML (sweep /
+/// optimize sections) share this entry point.
 ///
-/// 实验节有自己的 schema,由 [`load_experiment_str`] / [`load_optimize_str`]
-/// 逐字段校验(注册表路径 + 目标可用性),本通道只做配置完整校验:摘出
-/// 实验节后走与 [`load_str`] 同一套纪律(注册表树 → schema_version →
-/// 反序列化)。校验入口接受实验 YAML 的原因:前端提交纪律要求送达的
-/// 输入快照(含 sweep 节)被内核完整校验,而不是只校验候选场景部分。
+/// The experiment sections have their own schema, field-checked by
+/// [`load_experiment_str`] / [`load_optimize_str`] (registry paths + target
+/// availability); this channel only performs the full config validation:
+/// after extracting the experiment sections it follows the same discipline
+/// as [`load_str`] (registry tree → schema_version → deserialization). The
+/// validation entry accepts experiment YAML because the front-end submission
+/// discipline requires the delivered input snapshot (including the sweep
+/// section) to be fully validated by the kernel, not just the candidate
+/// scenario part.
 pub fn load_config_str(yaml: &str) -> Result<SimConfig, Error> {
     let root: Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| Error::Config(format!("YAML 解析失败: {e}")))?;
@@ -62,11 +69,14 @@ fn check_schema_version(root: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-/// 解析 YAML 实验文件为 (基础配置, 扫描/寻优定义)。
+/// Parse an experiment YAML file into (base config, sweep/optimization
+/// definition).
 ///
-/// 与 [`load_str`] 同一套加载纪律:schema_version 检查 → 注册表树校验
-/// (sweep / optimize 节有自己的 schema,摘出后不进注册表树;其参数路径由
-/// 各自 spec 校验逐条查注册表)→ 反序列化 → 语义校验。
+/// Same loading discipline as [`load_str`]: schema_version check → registry
+/// tree validation (the sweep / optimize sections have their own schema and
+/// do not enter the registry tree once extracted; their parameter paths are
+/// checked against the registry entry by entry by each spec's validation)
+/// → deserialization → semantic validation.
 fn load_base_from_root(root: &Value, experiment_section: &str) -> Result<SimConfig, Error> {
     let mut cfg_root = root.clone();
     if let Some(m) = cfg_root.as_mapping_mut() {
@@ -78,7 +88,7 @@ fn load_base_from_root(root: &Value, experiment_section: &str) -> Result<SimConf
     file.into_config()
 }
 
-/// 解析 YAML 实验文件为 (基础配置, 扫描定义)。
+/// Parse an experiment YAML file into (base config, sweep definition).
 pub fn load_experiment_str(yaml: &str) -> Result<(SimConfig, SweepSpec), Error> {
     let root: Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| Error::Config(format!("YAML 解析失败: {e}")))?;
@@ -99,9 +109,11 @@ pub fn load_experiment_str(yaml: &str) -> Result<(SimConfig, SweepSpec), Error> 
     let spec = sweep.into_spec()?;
     let cfg = load_base_from_root(&root, "sweep")?;
     spec.validate()?;
-    // 目标可用性预检(审核整改 P1):不可用指标的目标此前会在 run_candidate
-    // 被静默跳过(约束消失、候选照常显示成功)。days 不足 / gacha 未配置在
-    // 加载期就能判定,直接报错。
+    // Target-availability precheck (audit remediation P1): targets with an
+    // unavailable metric used to be silently skipped in run_candidate (the
+    // constraint vanished while candidates still showed success). Insufficient
+    // days / unconfigured gacha can be determined at load time — error out
+    // directly.
     for t in &spec.targets {
         if let Some(reason) = t.metric.unavailable_reason(&cfg) {
             return Err(Error::Config(format!(
@@ -113,7 +125,8 @@ pub fn load_experiment_str(yaml: &str) -> Result<(SimConfig, SweepSpec), Error> 
     Ok((cfg, spec))
 }
 
-/// 解析 YAML 寻优实验文件为 (基础配置, 寻优定义)(文档 12 章自动寻优)。
+/// Parse an optimization-experiment YAML file into (base config,
+/// optimization definition) (doc ch. 12 automatic optimization).
 pub fn load_optimize_str(yaml: &str) -> Result<(SimConfig, OptimSpec), Error> {
     let root: Value =
         serde_yaml_ng::from_str(yaml).map_err(|e| Error::Config(format!("YAML 解析失败: {e}")))?;
@@ -134,8 +147,10 @@ pub fn load_optimize_str(yaml: &str) -> Result<(SimConfig, OptimSpec), Error> {
     let spec = optim.into_spec()?;
     let cfg = load_base_from_root(&root, "optimize")?;
     spec.validate()?;
-    // 目标可用性预检(审核整改 P1,口径同 sweep 加载):hard 约束与适应度
-    // 目标的指标在 days 不足 / gacha 未配置时无值,加载期报错而非静默缺席。
+    // Target-availability precheck (audit remediation P1, same convention
+    // as the sweep load): metrics of hard constraints and fitness objectives
+    // have no value when days are insufficient / gacha is unconfigured —
+    // error at load time rather than silently missing.
     let metric_err = |m: crate::experiment::MetricKey| -> Option<Error> {
         m.unavailable_reason(&cfg)
             .map(|reason| Error::Config(format!("optimize: {reason}")))

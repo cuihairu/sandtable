@@ -1,10 +1,14 @@
-//! YAML 场景配置(文档 03/07 章):scenario 节(实验环境)+ model 节(游戏本身)
-//! 物理分离;部分覆盖语义——省略的节 / 字段回退默认值。
+//! YAML scenario config (doc ch. 03/07): the scenario section (experiment
+//! environment) and the model section (the game itself) are physically
+//! separated; partial-override semantics — omitted sections / fields fall
+//! back to defaults.
 //!
-//! 加载流程:YAML 解析 → 注册表树校验(未知路径报错附建议)→ schema_version
-//! 检查 → 反序列化(类型检查)→ duration / population_mix 语义解析 →
-//! [`crate::config::validate`]。config_hash 在反序列化后的结构体上计算,
-//! 键序与注释天然不影响(文档 07 章)。
+//! Loading flow: YAML parse → registry tree validation (unknown paths error
+//! with suggestions) → schema_version check → deserialization (type checks)
+//! → duration / population_mix semantic parsing →
+//! [`crate::config::validate`]. config_hash is computed on the
+//! deserialized struct, so key order and comments naturally have no effect
+//! (doc ch. 07).
 
 mod example;
 mod experiment;

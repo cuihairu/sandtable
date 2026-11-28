@@ -1,9 +1,11 @@
-//! 本地数据校准对账(todo「数据分析面」step ①)。
+//! Local data calibration reconciliation (todo "data analysis surface" step 1).
 //!
-//! 安全边界:只读 [`CalibrationInput::data_dir`] 下的观测文件(.csv / .xlsx,
-//! 后者复用 sandtable-cli 的 calamine 读取层);配置与映射均由调用方传入;
-//! 输出只含聚合残差,不回显原始行。数据不做网络访问,也不做拟合——后者复用
-//! 既有 sweep / optimize 管线。
+//! Security boundary: only observation files (.csv / .xlsx, the latter
+//! reusing sandtable-cli's calamine reader) under
+//! [`CalibrationInput::data_dir`] are read; config and mapping are passed in
+//! by the caller; output contains only aggregate residuals and never echoes
+//! raw rows. Data is never accessed over the network and never fitted —
+//! fitting reuses the existing sweep / optimize pipeline.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -14,18 +16,21 @@ use serde_json::{json, Value};
 use sandtable_cli::xlsx;
 use sandtable_core as core;
 
-/// MCP 交互预算:避免代理在工具调用中请求全量多 replicate 重算。
+/// MCP interaction budget: prevents an agent from requesting a full
+/// multi-replicate recomputation in a single tool call.
 pub const MAX_CALIBRATION_REPLICATES: u32 = 128;
 
-/// 单次输出的锚点行上限。MCP 帧有结果尺寸限制;超限拒绝而不是静默截断,
-/// 调用方应先在数据侧降采样/聚合,再把天数窗口收窄。
+/// Cap on anchor rows in a single output. MCP frames have a result size
+/// limit; over the cap is refused rather than silently truncated; callers
+/// should downsample / aggregate on the data side and narrow the day window.
 pub const MAX_CALIBRATION_ANCHORS: usize = 10_000;
 
-/// 验收带与保留地板来自 calibration-design §3.4。
+/// Acceptance band and retention floor come from calibration-design §3.4.
 const BAND_REL: f64 = 0.10;
 const RETENTION_FLOOR: f64 = 0.90;
 
-/// 校准输入。`data_dir` 是本地只读数据目录;观测文件(.csv / .xlsx)路径不跨目录展开。
+/// Calibration input. `data_dir` is a local read-only data directory;
+/// observation file (.csv / .xlsx) paths never resolve across directories.
 #[derive(Debug, Deserialize, PartialEq)]
 pub struct CalibrationInput {
     pub yaml: String,
@@ -55,7 +60,8 @@ struct ObservedValue {
 #[derive(Debug, Deserialize)]
 struct SeriesMapping {
     file: String,
-    /// 工作表名:仅 .xlsx 数据源可用;缺省取第一张表。
+    /// Worksheet name: only for .xlsx sources; if omitted the first sheet is
+    /// used.
     #[serde(default)]
     sheet: Option<String>,
     day_column: String,
@@ -98,14 +104,18 @@ fn parse_mapping(raw: &str) -> Result<Mapping, String> {
                 "mapping.series.{name} 的 file/day_column/value_column 不可为空"
             ));
         }
-        // 路径边界先于载体白名单(绝对路径/穿越报边界,不报格式)。
+        // Path boundary before carrier whitelist (absolute paths / traversal
+        // report a boundary error, not a format error).
         require_in_data_dir(&series.file)?;
-        // 载体显式声明:按扩展名白名单(.csv / .xlsx),其它格式拒绝而不是猜。
+        // Carrier declared explicitly: extension whitelist (.csv / .xlsx),
+        // other formats refused rather than guessed.
         let carrier = series.file.to_ascii_lowercase();
         if !carrier.ends_with(".csv") && !carrier.ends_with(".xlsx") {
             return Err(format!("mapping.series.{name} 仅支持 .csv / .xlsx 数据源"));
         }
-        // sheet 是工作簿概念:CSV 没有工作表,结构期即拒绝;空名与列名同一纪律。
+        // sheet is a workbook concept: CSV has no worksheets, refused at
+        // structure-check time; empty names follow the same discipline as
+        // column names.
         if let Some(sheet) = series.sheet.as_deref() {
             if sheet.is_empty() {
                 return Err(format!("mapping.series.{name} sheet 不可为空字符串"));
@@ -135,21 +145,26 @@ fn require_positive(value: f64, what: &str) -> Result<(), String> {
     }
 }
 
-/// mapping 文件路径的字符串级边界:空、穿越、盘符、绝对路径一律拒绝。
-/// 结构校验期(parse_mapping)与读取期(read_table_rows)共用同一套口径,
-/// 路径边界先于载体白名单——`/etc/passwd` 报边界而不是报格式。
+/// String-level boundary for mapping file paths: empty, traversal, drive
+/// prefixes, and absolute paths are all refused. Structure checking
+/// (parse_mapping) and reading (read_table_rows) share the same terms; the
+/// path boundary comes before the carrier whitelist — `/etc/passwd` reports
+/// a boundary error, not a format error.
 fn require_in_data_dir(file: &str) -> Result<(), String> {
     if file.is_empty() {
         return Err("mapping 文件路径不可为空".into());
     }
-    // 只把「..」作为独立路径分量判为穿越;子串「..」(如 v2..final.csv)是
-    // 合法文件名,不得误拒(2026-11-05 审核发现 5)。
+    // Only a standalone ".." path component counts as traversal; the
+    // substring ".." (e.g. v2..final.csv) is a legal filename and must not
+    // be refused (2026-11-05 review finding 5).
     if file.split(['/', '\\']).any(|c| c == "..") {
         return Err("mapping 文件路径必须留在数据目录内".into());
     }
     let bytes = file.as_bytes();
-    // Windows 盘符绝对路径(如 C:/x.csv、C:\x.csv):join 会整体替换路径,
-    // 直接拒绝;POSIX 合法文件名内冒号(如 a:b.csv)不属盘符,不误拒。
+    // Windows drive-prefixed absolute paths (e.g. C:/x.csv, C:\x.csv): join
+    // would replace the whole path, so refuse directly; a colon inside a
+    // legal POSIX filename (e.g. a:b.csv) is not a drive prefix and must not
+    // be refused.
     if bytes.len() >= 3
         && bytes[0].is_ascii_alphabetic()
         && bytes[1] == b':'
@@ -177,8 +192,10 @@ fn require_existing_dir(raw: &str) -> Result<std::path::PathBuf, String> {
         .map_err(|e| format!("数据路径规范化失败 {}: {e}", path.display()))
 }
 
-/// 读一张观测表为字符串行字典,CSV 与 XLSX 两条入口同一产出:
-/// 表头/单元格值 trim、列缺失按名查、行序保持。xlsx 只是载体,聚合语义零变化。
+/// Read an observation table as a row dictionary of strings; the CSV and
+/// XLSX entries produce the same result: header / cell values trimmed,
+/// missing columns looked up by name, row order preserved. xlsx is only a
+/// carrier, with zero change to aggregation semantics.
 fn read_table_rows(
     dir: &Path,
     file: &str,
@@ -197,15 +214,18 @@ fn read_table_rows(
     }
     let (headers, records): (Vec<String>, Vec<Vec<String>>) =
         if file.to_ascii_lowercase().ends_with(".xlsx") {
-            // 读端双口径:文件打不开只报「不可读」,不展开 zip/XML 内部错误;
-            // 内容级错误(缺工作表、错误单元格带行列号)原样透传给最终用户。
+            // Two read-side terms: an unopenable file only reports
+            // "unreadable" without expanding zip/XML internals; content-level
+            // errors (missing worksheet, bad cell with row/column number)
+            // pass through verbatim to the end user.
             let (header, rows) = xlsx::read_sheet(&resolved, sheet, 1).map_err(|e| match e {
                 xlsx::XlsxReadError::Unreadable(_) => "mapping 文件不可读".to_string(),
                 xlsx::XlsxReadError::Content(message) => message,
             })?;
             (header, rows)
         } else {
-            // CSV 没有 sheet 概念;结构校验已拦,这里兜底防御。
+            // CSV has no sheet concept; structure checking already blocks
+            // this, defensive fallback here.
             if sheet.is_some() {
                 return Err("只有 .xlsx 数据源才能指定 sheet".into());
             }
@@ -383,8 +403,9 @@ fn anchor_row(
     }
 }
 
-/// 聚合本地观测、真跑本地仿真并输出逐锚点差异报告。
-/// 输入数据只在本模块读取;返回值不含原始行。
+/// Aggregate local observations, really run the local simulation, and output
+/// a per-anchor difference report. Input data is only read in this module;
+/// the return value contains no raw rows.
 pub fn calibrate_native(input: &CalibrationInput) -> Result<Value, String> {
     let cfg = load(&input.yaml)?;
     let mapping = parse_mapping(&input.mapping)?;

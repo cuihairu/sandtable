@@ -1,5 +1,7 @@
-//! `sandtable optimize` 端到端(文档 12 章自动寻优):寻优实验文件 →
-//! 最优解 + 逐代统计落盘;确定性(同种子同最优);配置错误退出码 2。
+//! `sandtable optimize` end to end (doc ch. 12 automatic optimization):
+//! the optimization experiment file → best solution + per-generation stats
+//! written to disk; deterministic (same seed, same optimum); config errors
+//! exit with code 2.
 
 use std::fs;
 use std::process::Command;
@@ -63,11 +65,12 @@ fn optimize_end_to_end_best_and_generations() {
 
     let v: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(out.join("opt.json")).unwrap()).unwrap();
-    // 评估账:population + generations × (population − elite) = 4 + 3×3 = 13
+    // Evaluation accounting: population + generations × (population −
+    // elite) = 4 + 3×3 = 13
     assert_eq!(v["evaluated"], 13);
     assert_eq!(v["total_sims"], 26);
     assert_eq!(v["history"].as_array().unwrap().len(), 4, "初始 + 3 代");
-    // 最优在域内且可行(hard pass = 1)
+    // The optimum is in-domain and feasible (hard pass = 1)
     let best_atk = v["best"]["values"]["model.warrior.attack"]
         .as_f64()
         .unwrap();
@@ -75,11 +78,13 @@ fn optimize_end_to_end_best_and_generations() {
     assert_eq!(v["best_fitness"]["hard_pass"], 1);
     assert_eq!(v["best"]["status"], "ok");
 
-    // 候选清单 = 表头 + 13 行(全历史,精英不重评不重复)
+    // Candidate list = header + 13 rows (full history; elites are not
+    // re-evaluated or duplicated)
     let candidates = fs::read_to_string(out.join("candidates.csv")).unwrap();
     assert_eq!(candidates.lines().count(), 14, "{candidates}");
 
-    // 确定性:同种子再跑,最优参数与逐代统计一致(meta 时间戳除外)
+    // Determinism: rerun with the same seed, best parameters and
+    // per-generation stats match (except the meta timestamp)
     let out2 = dir.join("out2");
     let st = run(&[
         "optimize",
@@ -139,14 +144,15 @@ scenario: {population: 100, duration: "10d"}
     );
 }
 
-/// ST-AUD-17/19 / I-017/I-019:寻优同样收紧规模 / 总工作量门(桌面路径此前
-/// 无门),超限退出码 2 并点名超限维度;规模内仍放行。
+/// ST-AUD-17/19 / I-017/I-019: optimization also enforces the scale / total
+/// work gate (the desktop path previously had none), exceeding it exits with
+/// code 2 and names the exceeding dimension; within scale it still passes.
 #[test]
 fn optimize_enforces_scale_and_work_budgets() {
     let dir = temp_dir("budget");
     fs::create_dir_all(&dir).unwrap();
 
-    // 规模门:100 万 × 1d > 40 万
+    // Scale gate: 1,000,000 × 1d > 400,000
     let exp = dir.join("big-scale.yaml");
     fs::write(
         &exp,
@@ -173,8 +179,9 @@ optimize:
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("players"), "{stderr}");
 
-    // 总工作量门:种群 × (代+1) = 候选 ≤ 上限,但 × replicates × players × days
-    // 超限(100×100 候选 = 1e4 ≤ MAX_CANDIDATES,×100 R×100 players×30d = 3e9 > 1e9)
+    // Total-work gate: population × (generations+1) = candidates ≤ cap,
+    // but × replicates × players × days exceeds it (100×100 candidates =
+    // 1e4 ≤ MAX_CANDIDATES, ×100 R×100 players×30d = 3e9 > 1e9)
     let exp = dir.join("big-work.yaml");
     fs::write(
         &exp,
@@ -201,7 +208,8 @@ optimize:
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("总仿真工作量"), "{stderr}");
 
-    // 规模内仍放行(exp_yaml 基线写盘,--out 指向临时目录防污染仓库)
+    // Within scale still passes (exp_yaml baseline written; --out points
+    // at a temp dir to avoid polluting the repo)
     let exp = dir.join("ok.yaml");
     fs::write(&exp, exp_yaml()).unwrap();
     let out = dir.join("out");

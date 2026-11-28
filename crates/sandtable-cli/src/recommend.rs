@@ -1,5 +1,6 @@
-//! 推荐子命令面(文档 14/15 章):sweep 产物 + 基线配置 → 敏感性矩阵 +
-//! 单轴推荐区间。复用扫描数据,零额外仿真。
+//! Recommendation subcommand surface (doc ch. 14/15): sweep artifacts +
+//! baseline config → sensitivity matrix + single-axis recommended interval.
+//! Reuses sweep data, zero extra simulations.
 
 use std::fs;
 use std::path::Path;
@@ -11,8 +12,9 @@ use sandtable_core as core;
 use crate::output::meta_json;
 use crate::surrogate::SweepRun;
 
-/// 推荐子命令(文档 14/15 章):sweep 产物 + 基线配置 → 敏感性矩阵 +
-/// 单轴推荐区间。复用扫描数据,零额外仿真。配置错误走退出码 2。
+/// Recommendation subcommand (doc ch. 14/15): sweep artifacts + baseline
+/// config → sensitivity matrix + single-axis recommended interval. Reuses
+/// sweep data, zero extra simulations. Config errors exit with code 2.
 pub(crate) fn run_recommend(
     experiment: &Path,
     sweep_path: &Path,
@@ -31,7 +33,8 @@ pub(crate) fn run_recommend(
     let run: SweepRun = serde_json::from_str(&raw)
         .with_context(|| format!("{} 解析失败(sweep 产物)", json_path.display()))?;
 
-    // MVP 红线(文档 15 章):单参数轴;多参数联合可行域属后续阶段
+    // MVP hard line (doc ch. 15): a single parameter axis; multi-parameter
+    // joint feasible regions belong to a later phase
     if run.spec.parameters.len() != 1 {
         anyhow::bail!(
             "推荐目前只支持单参数轴,sweep 定义了 {} 个参数(多参数联合可行域属后续阶段)",
@@ -48,7 +51,8 @@ pub(crate) fn run_recommend(
     );
     let rec = core::recommend::recommend_axis(&run.spec, &cfg, &run.results, axis);
 
-    // 敏感性矩阵(文档 14 章输出形式:参数 × 指标,不跨参数排序)
+    // Sensitivity matrix (doc ch. 14 output form: parameter × metric, no
+    // cross-parameter ranking)
     let param = &run.spec.parameters[axis].path;
     println!("敏感性矩阵(OAT 弹性,{}):", param);
     for e in &elasticities {
@@ -73,7 +77,7 @@ pub(crate) fn run_recommend(
         }
     }
 
-    // 推荐块(文档 15 章输出形态)
+    // Recommendation block (doc ch. 15 output shape)
     println!();
     println!("Current:");
     println!("  {} = {}", rec.param, rec.baseline);

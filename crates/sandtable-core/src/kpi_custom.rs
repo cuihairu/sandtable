@@ -1,13 +1,18 @@
-//! 自定义 KPI(todo「KPI 与模板」):在内置指标白名单上求值的受控表达式。
+//! Custom KPIs (todo "KPI and templates"): controlled expressions evaluated
+//! over the built-in metric whitelist.
 //!
-//! 三条纪律:
-//! - **校验 = 编译期**。表达式过 [`crate::formula::compile`] 的白名单
-//!   (函数 / 变量 / 长度 / 嵌套),越界即报错,不进运行期。
-//! - **可复现 = 表达式原文 + 变量白名单 + 定义版本**。输出把三者与聚合
-//!   方法一并回传,任何人拿同样输入重算必得同样结果。
-//! - **缺席不填 0**。某 replicate 的指标是 `None`(gacha/loot 未配置等),
-//!   该 replicate 记 `None`,聚合只用真实值;n < 2 不给统计区间
-//!   (与 [`crate::experiment::daily_aggregate_metrics`] 同一条红线)。
+//! Three disciplines:
+//! - **Validation = compile time.** Expressions go through
+//!   [`crate::formula::compile`]'s whitelist (functions / variables / length
+//!   / nesting); violations error out and never reach run time.
+//! - **Reproducibility = expression text + variable whitelist + definition
+//!   version.** The output returns all three together with the aggregation
+//!   method; anyone recomputing with the same inputs gets the same result.
+//! - **Missing is not filled with 0.** When a replicate's metric is `None`
+//!   (gacha/loot unconfigured, etc.), that replicate records `None` and
+//!   aggregation uses only real values; no statistical interval for n < 2
+//!   (the same red line as
+//!   [`crate::experiment::daily_aggregate_metrics`]).
 
 use serde::Serialize;
 
@@ -15,22 +20,26 @@ use crate::experiment::{MetricKey, SampleStats, DAILY_CI_METHOD, DAILY_SD_METHOD
 use crate::formula::{self, Formula};
 use crate::metrics::RunMetrics;
 
-/// 自定义 KPI 定义版本。表达式语义或变量白名单变化时递增,随输出记录。
+/// Custom KPI definition version. Bumped when expression semantics or the
+/// variable whitelist change; recorded alongside output.
 pub const KPI_SCHEMA_VERSION: &str = "1";
 
-/// 可引用变量全集 = 内置指标名(`MetricKey::name`,与 CSV 列名同口径)。
+/// Full set of referencable variables = built-in metric names
+/// (`MetricKey::name`, same convention as the CSV column names).
 pub fn kpi_var_names() -> Vec<&'static str> {
     MetricKey::ALL.iter().map(|key| key.name()).collect()
 }
 
-/// 编译产物:表达式引用了哪些变量(声明序)。
+/// Compiled shape: which variables the expression references (declaration
+/// order).
 #[derive(Debug, Clone, Serialize)]
 pub struct CustomKpiShape {
     pub vars: Vec<&'static str>,
     pub used_vars: Vec<&'static str>,
 }
 
-/// 校验表达式并回传形状。**只做编译**,不碰运行期数据。
+/// Validate an expression and return its shape. **Compilation only** — no
+/// run-time data touched.
 pub fn validate_expression(expression: &str) -> Result<CustomKpiShape, crate::Error> {
     let (formula, vars) = compile_checked(expression)?;
     Ok(CustomKpiShape {
@@ -39,8 +48,9 @@ pub fn validate_expression(expression: &str) -> Result<CustomKpiShape, crate::Er
     })
 }
 
-/// 统一校验入口:白名单编译 + 拒绝常量表达式。`validate_expression` 与
-/// `evaluate` 都走它,两条路径不可能校验不一致。
+/// Single validation entry: whitelist compilation + rejection of constant
+/// expressions. Both `validate_expression` and `evaluate` go through it, so
+/// the two paths cannot diverge in validation.
 fn compile_checked(expression: &str) -> Result<(Formula, Vec<&'static str>), crate::Error> {
     let vars = kpi_var_names();
     let formula = formula::compile(expression, &vars)
@@ -53,7 +63,7 @@ fn compile_checked(expression: &str) -> Result<(Formula, Vec<&'static str>), cra
     Ok((formula, vars))
 }
 
-/// 表达式实际引用的变量名(声明序)。
+/// Variable names the expression actually references (declaration order).
 fn var_names<'a>(formula: &Formula, vars: &[&'a str]) -> Vec<&'a str> {
     formula
         .var_indices()
@@ -62,35 +72,43 @@ fn var_names<'a>(formula: &Formula, vars: &[&'a str]) -> Vec<&'a str> {
         .collect()
 }
 
-/// 自定义 KPI 求值输出(可直接序列化给 wasm / TS 镜像)。
+/// Custom KPI evaluation output (directly serializable to the wasm / TS
+/// mirror).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct CustomKpiOutput {
-    /// 表达式原文。复算入口:同 expression + vars + 版本 ⇒ 同结果。
+    /// Expression text. The recompute entry: same expression + vars + version
+    /// ⇒ same result.
     pub expression: String,
-    /// 可引用变量全集(声明序)。
+    /// Full set of referencable variables (declaration order).
     pub vars: Vec<String>,
-    /// 表达式实际引用的变量。
+    /// Variables the expression actually references.
     pub used_vars: Vec<String>,
-    /// 逐 replicate 值;指标缺席或求值产生 NaN 记 `None`,不填 0。
+    /// Per-replicate values; missing metrics or NaN evaluations record
+    /// `None`, never 0.
     pub per_replicate: Vec<Option<f64>>,
-    /// 参与聚合的 replicate 数。
+    /// Number of replicates entering the aggregation.
     pub n_used: usize,
-    /// 跨 replicate 聚合。n < 2 为 `None` —— 单次运行不得套置信带。
-    /// 整组统计缺席时不输出该键(与 DailyAggregation 的可选指标同口径,
-    /// 缺席 ≠ 0);逐 replicate 值保留位置,缺席记 null。
+    /// Cross-replicate aggregation. `None` for n < 2 — a single run must not
+    /// wear a confidence band. When the whole group's statistics are missing
+    /// the key is not emitted (same convention as DailyAggregation's optional
+    /// metrics: missing ≠ 0); per-replicate values keep their positions with
+    /// nulls for missing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<SampleStats>,
-    /// KPI 定义版本与方法口径,报告里与数值同栏出现。
+    /// KPI definition version and method conventions, reported in the same
+    /// column as the numbers.
     pub schema_version: &'static str,
     pub sd_method: &'static str,
     pub ci_method: &'static str,
 }
 
-/// 在 `results` 的每个 replicate 上求值表达式并聚合。
+/// Evaluate the expression on every replicate in `results` and aggregate.
 ///
-/// 与内置指标的差别只在「指标从哪里来」:内置走 `MetricKey::extract`,
-/// 自定义走公式白名单 + 同一批 `RunMetrics`。两条路共用
-/// `MetricKey::ALL` 白名单,所以自定义 KPI 的口径与内置指标可比。
+/// The only difference from built-in metrics is "where the metric comes
+/// from": built-ins go through `MetricKey::extract`, custom KPIs through the
+/// formula whitelist + the same `RunMetrics`. Both paths share the
+/// `MetricKey::ALL` whitelist, so a custom KPI's convention is comparable
+/// with built-in metrics.
 pub fn evaluate(expression: &str, results: &[RunMetrics]) -> Result<CustomKpiOutput, crate::Error> {
     let (formula, vars) = compile_checked(expression)?;
     let used_var_names = var_names(&formula, &vars);
@@ -98,8 +116,9 @@ pub fn evaluate(expression: &str, results: &[RunMetrics]) -> Result<CustomKpiOut
     let per_replicate: Vec<Option<f64>> = results
         .iter()
         .map(|run| {
-            // 求值前逐个检查 used_vars 的 extract;任一 None 直接 None,
-            // 不允许 NaN 进入 max/min/clamp/除零等可洗成有限值的路径。
+            // Check each used_var's extract before evaluating; any None
+            // short-circuits to None — NaN must not reach max/min/clamp/
+            // div-by-zero paths that could launder it into a finite value.
             if used_var_names.iter().any(|name| {
                 MetricKey::ALL
                     .iter()
@@ -109,7 +128,8 @@ pub fn evaluate(expression: &str, results: &[RunMetrics]) -> Result<CustomKpiOut
             }) {
                 return None;
             }
-            // 变量顺序与 MetricKey::ALL 对齐;缺席记 NaN,求值后归 None
+            // Variable order aligned with MetricKey::ALL; missing metrics
+            // record NaN and are filtered back to None after evaluation
             let env: Vec<f64> = MetricKey::ALL
                 .iter()
                 .map(|key| key.extract(run).unwrap_or(f64::NAN))
@@ -193,7 +213,8 @@ mod tests {
     #[test]
     fn validate_reports_used_vars() {
         let s = shape("max(win_rate, retention_d7) + churn_rate * 2").unwrap();
-        // 声明序 = MetricKey::ALL 顺序(retention_d7 在 win_rate 在 churn_rate 前)
+        // Declaration order = MetricKey::ALL order (retention_d7 before
+        // win_rate before churn_rate)
         assert_eq!(s.used_vars, vec!["retention_d7", "win_rate", "churn_rate"]);
         assert_eq!(s.vars.len(), MetricKey::ALL.len());
     }
@@ -305,8 +326,9 @@ mod tests {
 
     #[test]
     fn missing_used_var_short_circuits_to_none_even_if_formula_would_wash_nan() {
-        // gacha_pulls_to_hit 在本夹具恒 None;旧路径 NaN 经 max(...,0) 洗成
-        // 0.0 并计入 n_used(I-016),新路径在求值前就拦截。
+        // gacha_pulls_to_hit is always None in this fixture; the old path
+        // laundered NaN into 0.0 via max(...,0) and counted it in n_used
+        // (I-016), the new path intercepts before evaluation.
         let out = evaluate("max(gacha_pulls_to_hit, 0)", &[run(0, Some(0.9), 0.6)]).unwrap();
         assert_eq!(out.per_replicate, vec![None]);
         assert_eq!(out.n_used, 0);

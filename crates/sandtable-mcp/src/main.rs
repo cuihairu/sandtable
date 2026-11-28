@@ -1,26 +1,36 @@
-//! Sandtable MCP 服务器(todo 计划 2026-10-20:Rust 实现,官方 rmcp SDK + stdio)。
+//! Sandtable MCP server (todo plan 2026-10-20: Rust implementation, official
+//! rmcp SDK + stdio).
 //!
-//! 纪律:**原生直调 sandtable-core**——不经 wasm / Node 边界,单二进制零
-//! Node 依赖;工具面五枚(用户拍板,不与先前 Node 草稿留两套):
+//! Discipline: **natively calls sandtable-core directly** — no wasm / Node
+//! boundary, a single binary with zero Node dependencies; five tools (user
+//! decision, no second copy kept alongside the earlier Node draft):
 //!
-//! - `sandtable_validate`:校验场景 YAML → config_hash / 规模元数据
-//! - `sandtable_run`:跑 R 个 replicate;`results` 与 CLI `simulate`
-//!   report.json 同构(同 seed 同配置逐值相等,含 day_stats / cohort_stats)
-//! - `sandtable_plan_sweep`:实验 YAML → 规划网格并**真跑全部候选**
-//!   (与 CLI `sweep` 同源 [`core::sweep::run_candidate`],候选间 rayon
-//!   并行,内核 keyed RNG 保证与串行逐值一致)
-//! - `sandtable_analyze`:纯统计工作台(ab_compare / daily_aggregate /
-//!   kpi_summary / recommend),零额外仿真,只从已有 results 计算
-//! - `sandtable_calibrate`:本地只读观测数据聚合 → 与本地仿真 KPI 对账;
-//!   数据只传回残差表,原始观测不外发
+//! - `sandtable_validate`: validate scenario YAML → config_hash / scale
+//!   metadata
+//! - `sandtable_run`: run R replicates; `results` is isomorphic with the CLI
+//!   `simulate` report.json (same seed + same config are value-for-value
+//!   equal, including day_stats / cohort_stats)
+//! - `sandtable_plan_sweep`: experiment YAML → plan the grid and **actually
+//!   run all candidates** (same source as the CLI `sweep`
+//!   [`core::sweep::run_candidate`], rayon parallelism across candidates;
+//!   the kernel's keyed RNG guarantees value-for-value equality with serial)
+//! - `sandtable_analyze`: pure statistics workbench (ab_compare /
+//!   daily_aggregate / kpi_summary / recommend), zero extra simulations,
+//!   computing only from existing results
+//! - `sandtable_calibrate`: aggregate local read-only observation data →
+//!   reconcile against local simulation KPIs; only the residual table is
+//!   returned, raw observations never leave the machine
 //!
-//! stdio 传输:stdout 只承载 MCP 帧,任何诊断走 stderr(本实现默认静默)。
-//! 错误通道:内核/配置错误原文透传(与 wasm 绑定同纪律,壳层不改写),
-//! 以 tool-level error(`is_error: true`)返回,代理可读消息继续。
+//! stdio transport: stdout carries only MCP frames; any diagnostics go to
+//! stderr (this implementation is silent by default). Error channel:
+//! kernel/config errors pass through verbatim (same discipline as the wasm
+//! bindings, the shell never rewrites them), returned as a tool-level error
+//! (`is_error: true`) so the agent can read the message and continue.
 //!
-//! 预算:本服务器面向交互式代理调用,`sandtable_run` replicates 上限
-//! 4096,`sandtable_plan_sweep` 候选数 × replicates ≤ 1000 次仿真;
-//! 更大实验走 CLI(不受此限)。
+//! Budgets: this server targets interactive agent calls; `sandtable_run`
+//! caps replicates at 4096 and `sandtable_plan_sweep` at candidates ×
+//! replicates ≤ 1000 simulations; larger experiments go through the CLI
+//! (not subject to these limits).
 
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use rmcp::{
@@ -34,18 +44,23 @@ mod calibrate;
 
 use sandtable_core as core;
 
-/// 单次 `sandtable_run` 的 replicates 上限(交互代理预算,见模块注释)。
+/// Replicates cap for a single `sandtable_run` (interactive-agent budget,
+/// see the module comment).
 pub const MAX_RUN_REPLICATES: u32 = 4096;
 
-/// `sandtable_plan_sweep` 的仿真预算:候选数 × replicates ≤ 1000。
+/// Simulation budget for `sandtable_plan_sweep`: candidates × replicates ≤
+/// 1000.
 pub const MAX_SWEEP_SIMS: u64 = 1000;
 
-/// `sandtable_analyze` 的 results_json 输入字节上限(ST-AUD-19 / I-019:
-/// 原无字节 / 条数上限,一次超大 results_json 可撑爆进程且无取消面)。
-/// 64 MiB 对合法用途(数千 replicate × 数十天)已很宽裕,超限拒绝并点名。
+/// Byte cap on `sandtable_analyze`'s results_json input (ST-AUD-19 /
+/// I-019: there was previously no byte / entry cap, so one oversized
+/// results_json could blow up the process with no cancellation surface).
+/// 64 MiB is ample for legitimate use (thousands of replicates × dozens of
+/// days); over the cap the request is refused and named as such.
 pub const MAX_RESULTS_JSON_BYTES: usize = 64 * 1024 * 1024;
 
-/// 分析入口的 results_json 统一字节闸:超限直接 Err,不交给 serde 展开。
+/// Unified byte gate on results_json across analysis entry points: over the
+/// cap returns Err directly, never handed to serde for expansion.
 fn check_results_json_size(s: &str, what: &str) -> Result<(), String> {
     if s.len() > MAX_RESULTS_JSON_BYTES {
         return Err(format!(
@@ -74,22 +89,27 @@ fn parse_results(results_json: &str, what: &str) -> Result<Vec<core::metrics::Ru
 fn to_tool_result(v: Result<Value, String>) -> Result<CallToolResult, ErrorData> {
     match v {
         Ok(v) => {
-            // I-038 · 序列化失败不再静默空串:空串会被客户端当「成功但空结果」;
-            // serde_json 对无环 Value 实际不可失败,失败即内部不变量破坏,
-            // 如实走 tool-level error 通道
+            // I-038 · serialization failure no longer silently yields an
+            // empty string: clients would read an empty string as "success
+            // but empty result"; serde_json cannot actually fail on an
+            // acyclic Value, so a failure means a broken internal invariant —
+            // report it honestly through the tool-level error channel
             let text = serde_json::to_string(&v)
                 .map_err(|e| ErrorData::internal_error(format!("结果序列化失败: {e}"), None))?;
             Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
         }
-        // 内核/配置错误原文透传(tool-level error,不在壳层改写)
+        // Kernel/config errors pass through verbatim (tool-level error, no
+        // rewriting in the shell)
         Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
     }
 }
 
-// —— native 助手层(与 wasm 绑定 `*_native` 同型:Result<Value, String>,
-//    可脱离 MCP 协议直接测试;Web 预算常量不适用,见模块注释)——
+// —— native helper layer (same shape as the wasm bindings' `*_native`:
+//    Result<Value, String>, directly testable without the MCP protocol;
+//    the Web budget constants do not apply, see the module comment) ——
 
-/// 校验配置:与 wasm `validate_config_native` 同源(输出同构)。
+/// Validate a config: same source as wasm's `validate_config_native`
+/// (isomorphic output).
 fn validate_config_native(yaml: &str) -> Result<Value, String> {
     let cfg = load(yaml)?;
     Ok(json!({
@@ -101,8 +121,9 @@ fn validate_config_native(yaml: &str) -> Result<Value, String> {
     }))
 }
 
-/// 运行仿真:与 wasm `run_simulation_native` 同源(同 seed 逐值相等),
-/// 仅预算上限不同(原生无 wasm 4GB / Web 定位约束)。
+/// Run the simulation: same source as wasm's `run_simulation_native` (same
+/// seed is value-for-value equal); only the budget caps differ (native has
+/// no wasm 4GB / Web positioning constraints).
 fn run_simulation_native(yaml: &str, replicates: u32) -> Result<Value, String> {
     if replicates == 0 {
         return Err("参数错误: replicates 至少为 1".into());
@@ -126,12 +147,14 @@ fn run_simulation_native(yaml: &str, replicates: u32) -> Result<Value, String> {
     }))
 }
 
-/// 规划并真跑参数扫描:plan 与 CLI `sweep` / wasm `sweep_plan_native`
-/// 同源,候选执行与 CLI 同源([`core::sweep::run_candidate`],rayon 并行)。
-/// `replicates_override` > 0 时覆盖 sweep.replicates(粗筛语义)。
-/// 输出 `{replicates, sims, candidates, results}`,其中 `results` 是
-/// [`core::sweep::CandidateResult`] 序列化数组(带判定),可直接喂给
-/// `sandtable_analyze` 的 `recommend`。
+/// Plan and actually run the parameter sweep: plan shares its source with
+/// the CLI `sweep` / wasm `sweep_plan_native`, and candidate execution
+/// shares its source with the CLI ([`core::sweep::run_candidate`], rayon
+/// parallelism). A `replicates_override` > 0 overrides sweep.replicates
+/// (coarse-screen semantics). Output is `{replicates, sims, candidates,
+/// results}`, where `results` is a serialized array of
+/// [`core::sweep::CandidateResult`] (with verdicts), directly feedable to
+/// `sandtable_analyze`'s `recommend`.
 fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, String> {
     let (cfg, mut spec) =
         core::scenario::load_experiment_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -139,11 +162,13 @@ fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, Strin
         spec.replicates = replicates_override;
         spec.validate().map_err(|e| format!("配置错误: {e}"))?;
     }
-    // ST-AUD-19 / I-019:预算账在 `plan()` **之前**先算(候选计数纯计算不物化,
-    // 与 wasm / CLI 同一 [`core::sweep::candidate_count`] 口径),不「先展开
-    // 候选再检查」。规模门(players × days)已由 load_experiment_str →
-    // into_config → [`core::config::validate`] 统一把关(五壳层共用同一常量),
-    // 此处不再重复判界。
+    // ST-AUD-19 / I-019: the budget account is computed **before** `plan()`
+    // (candidate counting is pure computation, never materialized — the same
+    // [`core::sweep::candidate_count`] terms as wasm / CLI), never "expand
+    // candidates first, check later". The scale gate (players × days) is
+    // enforced uniformly by load_experiment_str → into_config →
+    // [`core::config::validate`] (all five shells share the same constants);
+    // no duplicate bounds check here.
     let count = spec
         .candidate_count()
         .map_err(|e| format!("配置错误: {e}"))?;
@@ -159,8 +184,9 @@ fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, Strin
     let candidates = spec
         .plan(cfg.base_seed)
         .map_err(|e| format!("配置错误: {e}"))?;
-    // 候选间并行(与 CLI sweep 同纪律);内核 keyed RNG 保证并行与串行
-    // 逐值一致(parallel_determinism 测试锁死)。
+    // Parallel across candidates (same discipline as the CLI sweep); the
+    // kernel's keyed RNG guarantees parallel and serial are value-for-value
+    // identical (locked by the parallel_determinism test).
     let results: Vec<core::sweep::CandidateResult> = candidates
         .par_iter()
         .map(|values| core::sweep::run_candidate(&cfg, &spec, values))
@@ -173,7 +199,8 @@ fn sweep_run_native(yaml: &str, replicates_override: u32) -> Result<Value, Strin
     }))
 }
 
-/// A/B 统计比较:与 wasm `ab_compare_native` 同源(compare_arms,CRN 配对)。
+/// A/B statistical comparison: same source as wasm's `ab_compare_native`
+/// (compare_arms, CRN-paired).
 fn ab_compare_native(
     base_yaml: &str,
     cand_yaml: &str,
@@ -198,9 +225,10 @@ fn ab_compare_native(
     serde_json::to_value(&comparison).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 逐日跨 replicate 聚合:与 wasm `daily_aggregate_native` 同源(内核
-/// `daily_aggregate_metrics`,SampleStats 口径);replicates < 2 时内核报错
-/// 原样透传(单次运行不得套置信带)。
+/// Daily cross-replicate aggregation: same source as wasm's
+/// `daily_aggregate_native` (kernel `daily_aggregate_metrics`, SampleStats
+/// terms); with replicates < 2 the kernel error passes through verbatim (a
+/// single run must not carry a confidence band).
 fn daily_aggregate_native(results_json: &str) -> Result<Value, String> {
     let results = parse_results(results_json, "逐日聚合结果")?;
     let aggregation = core::experiment::daily_aggregate_metrics(&results)
@@ -208,9 +236,10 @@ fn daily_aggregate_native(results_json: &str) -> Result<Value, String> {
     serde_json::to_value(aggregation).map_err(|e| format!("配置错误: {e}"))
 }
 
-/// 运行级 KPI 汇总:内核 `MetricKey::ALL` 逐项 extract → summarize
-/// (mean / sd / CI95)。某指标在配置下不可用(gacha / loot 未配置、天数
-/// 不足)时该行带内核 `unavailable_reason` 原文,不产出编造数值。
+/// Run-level KPI summary: the kernel's `MetricKey::ALL` extracted one by one
+/// → summarized (mean / sd / CI95). A metric unavailable under the config
+/// (gacha / loot unconfigured, too few days) carries the kernel's
+/// `unavailable_reason` verbatim on that row — no fabricated numbers.
 fn kpi_summary_native(yaml: &str, results_json: &str) -> Result<Value, String> {
     let cfg = load(yaml)?;
     let results = parse_results(results_json, "KPI 汇总结果")?;
@@ -243,8 +272,9 @@ fn kpi_summary_native(yaml: &str, results_json: &str) -> Result<Value, String> {
     Ok(json!({ "kpis": rows }))
 }
 
-/// 单轴推荐:与 wasm `sweep_recommend_native` 同源(OAT 弹性 + 推荐区间,
-/// 只从已有候选结果计算,零额外仿真;MVP 红线:仅单参数轴)。
+/// Single-axis recommendation: same source as wasm's `sweep_recommend_native`
+/// (OAT elasticity + recommended range, computed only from existing candidate
+/// results, zero extra simulations; MVP red line: single-parameter axis only).
 fn recommend_native(yaml: &str, results_json: &str) -> Result<Value, String> {
     let (cfg, spec) =
         core::scenario::load_experiment_str(yaml).map_err(|e| format!("配置错误: {e}"))?;
@@ -263,27 +293,31 @@ fn recommend_native(yaml: &str, results_json: &str) -> Result<Value, String> {
     Ok(json!({ "elasticities": elasticities, "recommendation": recommendation }))
 }
 
-// —— MCP 工具层(参数结构 + rmcp 宏;字段文档即 inputSchema 描述)——
+// —— MCP tool layer (param structs + rmcp macros; field docs are the
+// inputSchema descriptions) ——
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ValidateParams {
-    /// 场景 YAML 全文(schema_version: "1" 开头,与 CLI validate 同源)
+    /// Full scenario YAML (starts with schema_version: "1", same source as
+    /// the CLI validate)
     pub yaml: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RunParams {
-    /// 场景 YAML 全文
+    /// Full scenario YAML
     pub yaml: String,
-    /// replicate 次数(第 r 次种子 = base_seed + r);MCP 预算上限 4096
+    /// Replicate count (seed of the r-th replicate = base_seed + r); MCP
+    /// budget cap 4096
     pub replicates: u32,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PlanSweepParams {
-    /// 实验 YAML 全文(schema_version + scenario + sweep 节)
+    /// Full experiment YAML (schema_version + scenario + sweep sections)
     pub yaml: String,
-    /// 覆盖 sweep.replicates(粗筛语义);0 或省略 = 用实验文件自带值
+    /// Overrides sweep.replicates (coarse-screen semantics); 0 or omitted =
+    /// use the value from the experiment file itself
     #[serde(default)]
     #[schemars(default)]
     pub replicates_override: u32,
@@ -291,42 +325,48 @@ pub struct PlanSweepParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AnalyzeParams {
-    /// 分析类型:ab_compare(两臂配对比较)/ daily_aggregate(逐日跨 replicate
-    /// 聚合,95% CI)/ kpi_summary(运行级 KPI 汇总)/ recommend(单轴推荐区间)
+    /// Analysis type: ab_compare (two-arm paired comparison) / daily_aggregate
+    /// (daily cross-replicate aggregation, 95% CI) / kpi_summary (run-level
+    /// KPI summary) / recommend (single-axis recommended range)
     pub analysis: String,
-    /// ab_compare: 基线臂场景 YAML;kpi_summary: 场景 YAML;recommend: 实验 YAML
+    /// ab_compare: base-arm scenario YAML; kpi_summary: scenario YAML;
+    /// recommend: experiment YAML
     #[serde(default)]
     pub base_yaml: Option<String>,
-    /// ab_compare: 候选臂场景 YAML
+    /// ab_compare: candidate-arm scenario YAML
     #[serde(default)]
     pub cand_yaml: Option<String>,
-    /// ab_compare: 指标 ID(retention_d7 / retention_d3 / win_rate /
+    /// ab_compare: metric ID (retention_d7 / retention_d3 / win_rate /
     /// gold_per_player / power_p50 / churn_rate / gacha_pulls_to_hit /
     /// loot_gold_per_player)
     #[serde(default)]
     pub metric: Option<String>,
-    /// kpi_summary / daily_aggregate / recommend: results JSON 数组
-    /// (sandtable_run 的 results 或 plan_sweep 的 results)
+    /// kpi_summary / daily_aggregate / recommend: results JSON array
+    /// (sandtable_run's results or plan_sweep's results)
     #[serde(default)]
     pub results_json: Option<Value>,
-    /// ab_compare: 基线臂 results JSON 数组
+    /// ab_compare: base-arm results JSON array
     #[serde(default)]
     pub results_a_json: Option<Value>,
-    /// ab_compare: 候选臂 results JSON 数组
+    /// ab_compare: candidate-arm results JSON array
     #[serde(default)]
     pub results_b_json: Option<Value>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CalibrateParams {
-    /// 场景 YAML 全文;校准只读取本地 `data_dir`,不外发观测数据。
+    /// Full scenario YAML; calibration only reads local `data_dir` and never
+    /// sends observation data outward.
     pub yaml: String,
-    /// 本地只读数据目录;series.file 相对且不得逃出该目录。
+    /// Local read-only data directory; series.file is relative and must not
+    /// escape this directory.
     pub data_dir: String,
-    /// 字段映射 YAML:anchors 为运行级内核指标锚点;series 映射 CSV 的
-    /// day/value/denominator 列并按 sum/ratio 聚合。
+    /// Field-mapping YAML: anchors are run-level kernel metric anchors; series
+    /// maps the CSV day/value/denominator columns and aggregates by
+    /// sum/ratio.
     pub mapping: String,
-    /// replicate 数(默认 1;≥2 时输出内核 95% CI),预算上限 128。
+    /// Replicate count (default 1; with ≥2 the kernel's 95% CI is output),
+    /// budget cap 128.
     #[serde(default = "default_calibration_replicates")]
     pub replicates: u32,
 }
@@ -335,13 +375,15 @@ fn default_calibration_replicates() -> u32 {
     1
 }
 
-/// 必填字符串参数(ab_compare / kpi_summary / recommend 各分支共用)。
+/// Required string parameter (shared by the ab_compare / kpi_summary /
+/// recommend branches).
 fn require_str<'a>(v: &'a Option<String>, analysis: &str, what: &str) -> Result<&'a str, String> {
     v.as_deref()
         .ok_or_else(|| format!("参数错误: {analysis} 需要 {what}"))
 }
 
-/// 必填 results JSON 参数(统一走 serde 字符串反序列化通道)。
+/// Required results JSON parameter (uniformly routed through the serde
+/// string deserialization channel).
 fn require_json(v: &Option<Value>, analysis: &str, what: &str) -> Result<String, String> {
     v.as_ref()
         .ok_or_else(|| format!("参数错误: {analysis} 需要 {what}"))
@@ -403,8 +445,9 @@ impl SandtableMcp {
             results_b_json,
         }): Parameters<AnalyzeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        // 分支表达式全部收敛为 Result<Value, String>,错误原文走
-        // to_tool_result 的 tool-level error 通道(不在壳层改写)。
+        // All branch expressions converge to Result<Value, String>; error text
+        // goes through to_tool_result's tool-level error channel (no
+        // rewriting in the shell).
         let out: Result<Value, String> = match analysis.as_str() {
             "ab_compare" => {
                 let base_yaml = require_str(&base_yaml, &analysis, "base_yaml(基线臂场景 YAML)");
@@ -468,7 +511,8 @@ impl SandtableMcp {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // stdio 传输:stdout 只承载 MCP 帧,诊断一律不打印(静默纪律)
+    // stdio transport: stdout carries only MCP frames, diagnostics are never
+    // printed (silence discipline)
     let service = SandtableMcp.serve(rmcp::transport::stdio()).await?;
     service.waiting().await?;
     Ok(())
@@ -487,8 +531,9 @@ mod tests {
 
     #[test]
     fn validate_rejects_bad_yaml_with_kernel_message() {
-        // population=0 触发内核 validate 的规模下限;schema 缺省是合法的
-        // (回退默认配置),不能当反例。
+        // population=0 trips the kernel validate scale floor; a missing
+        // schema is legal (falls back to default config) and must not serve
+        // as the counterexample.
         let err = validate_config_native(
             "schema_version: \"1\"\nscenario: {population: 0, duration: \"5d\"}\n",
         )
@@ -525,26 +570,31 @@ mod tests {
         assert!(err.contains("超出 MCP 预算"), "{err}");
     }
 
-    /// ST-AUD-19 / I-019:预算账在 `plan()` **之前**先算(候选计数纯计算不物化);
-    /// 规模门已由 load_experiment_str → into_config → config::validate 统一把关,
-    /// 超规模经加载期拒绝(不进入 plan 物化)。
+    /// ST-AUD-19 / I-019: the budget account is computed **before** `plan()`
+    /// (candidate counting is pure computation, never materialized); the
+    /// scale gate is enforced uniformly by load_experiment_str → into_config
+    /// → config::validate, overscale is refused at load time (never enters
+    /// plan materialization).
     #[test]
     fn sweep_budget_counted_before_plan_and_scale_gated_at_load() {
-        // 规模超限经加载期拒绝(players 超 MAX_SIM_DIM)
+        // Overscale refused at load time (players over MAX_SIM_DIM)
         let big = "schema_version: \"1\"\nscenario: {population: 1000000, duration: \"1d\"}\nsweep:\n  replicates: 2\n  parameters:\n    model.warrior.attack: {min: 90, max: 110, step: 10}\n"
             .to_string();
         let err = sweep_run_native(&big, 0).unwrap_err();
         assert!(err.contains("players"), "{err}");
-        // 规模以内仍放行(40 万内,1 维小网格)
+        // Within scale still passes (under 400k, a one-dimensional small grid)
         let ok = "schema_version: \"1\"\nscenario: {population: 1000, duration: \"30d\"}\nsweep:\n  replicates: 2\n  parameters:\n    model.warrior.attack: {min: 90, max: 110, step: 10}\n"
             .to_string();
         assert!(sweep_run_native(&ok, 0).is_ok());
-        // candidate_count 与 plan 候选数一致(物化路径同口径)
+        // candidate_count matches plan's candidate count (same terms on the
+        // materialization path)
         let v = sweep_run_native(&exp_yaml(), 0).unwrap();
         assert_eq!(v["candidates"].as_array().unwrap().len(), 3);
     }
 
-    /// ST-AUD-19 / I-019:results_json 超字节上限拒绝(原无上限,可撑爆进程)。
+    /// ST-AUD-19 / I-019: results_json over the byte cap is refused (there
+    /// was previously no cap; one oversized payload could blow up the
+    /// process).
     #[test]
     fn analyze_rejects_oversized_results_json() {
         let big = "x".repeat(MAX_RESULTS_JSON_BYTES + 1);
@@ -552,7 +602,8 @@ mod tests {
         assert!(err.contains("超出上限"), "{err}");
         let err = recommend_native(&exp_yaml(), &big).unwrap_err();
         assert!(err.contains("超出上限"), "{err}");
-        // 合法大小仍通过解析错误路径(非超限错误)
+        // A legal size still goes through the parse-error path (not the
+        // over-cap error)
         let err = daily_aggregate_native("[]").unwrap_err();
         assert!(!err.contains("超出上限"), "{err}");
     }
@@ -592,7 +643,8 @@ mod tests {
         assert_eq!(kpis.len(), core::experiment::MetricKey::ALL.len());
         let win = kpis.iter().find(|r| r["metric"] == "win_rate").unwrap();
         assert!(win["mean"].is_number());
-        // 默认配置无 gacha / loot:缺席指标带内核原因,不编造数值
+        // Default config has no gacha / loot: unavailable metrics carry the
+        // kernel's reason, no fabricated numbers
         let gacha = kpis
             .iter()
             .find(|r| r["metric"] == "gacha_pulls_to_hit")

@@ -1,6 +1,8 @@
-//! 仿真命令域(桌面壳):长任务进度事件 / 取消令牌登记 / 扫描预算门 +
-//! 逐 replicate 仿真命令(run_simulation / cancel_run)。进度粒度刻意落在
-//! replicate 边界(内核无中途退出面,仿真语义零改动)。
+//! Simulation command domain (desktop shell): long-task progress events /
+//! cancellation token registry / sweep budget gate / per-replicate
+//! simulation commands (run_simulation / cancel_run). Progress granularity
+//! deliberately lands at replicate boundaries (the kernel has no mid-run
+//! exit surface; simulation semantics are untouched).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,29 +12,36 @@ use tauri::State;
 
 use crate::model::load;
 
-/// 长任务进度事件:`done` / `total` 为 replicate 计数(与 CLI `--replicates`
-/// 同口径),前端据此画进度条。
+/// Long-task progress event: `done` / `total` are replicate counts (same
+/// convention as CLI `--replicates`); the frontend draws its progress bar
+/// from them.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct ProgressEvent {
     pub(crate) done: u32,
     pub(crate) total: u32,
 }
 
-/// 桌面 replicates 上界(ST-AUD-11 / I-011):与 WASM `MAX_REPLICATES=64` 对齐。
-/// 此前桌面无门,`invoke("run_simulation", {replicates: 4294967295})` 会
-/// 立即申请数十 GB(Vec::with_capacity)分配失败即 abort(不可捕获)。
+/// Desktop replicates cap (ST-AUD-11 / I-011): aligned with WASM
+/// `MAX_REPLICATES=64`. Previously the desktop had no gate, so
+/// `invoke("run_simulation", {replicates: 4294967295})` immediately
+/// requested tens of GB via Vec::with_capacity; a failed allocation aborted
+/// the process (uncatchable).
 pub(crate) const MAX_REPLICATES: u32 = 64;
 
-/// 桌面扫描 / 寻优的仿真预算(ST-AUD-17/19 / I-017/I-019,与 CLI 同一口径,
-/// 文档 12 章):规模门由加载器统一把关;此处收紧单候选驻留内存
-/// (R × days,每 replicate 持 days 个 DayStats)与总工作量
-/// (候选 × R × players × days)。桌面 native 此前仅靠 core 候选 /
-/// replicates 上限兜底,大 R × 大 days 仍会 OOM。
+/// Simulation budget for desktop sweep / optimization (ST-AUD-17/19 /
+/// I-017/I-019, same convention as the CLI, doc ch. 12): the scale gate is
+/// enforced by the loader; here we tighten per-candidate resident memory
+/// (R × days, each replicate holding days DayStats) and total work
+/// (candidates × R × players × days). Native desktop previously relied only
+/// on the core candidate / replicates caps as a fallback, and large R ×
+/// large days could still OOM.
 pub(crate) const MAX_DESKTOP_REPLICATE_DAYS: u64 = 2_000_000;
 pub(crate) const MAX_DESKTOP_SIM_WORK: u64 = 1_000_000_000;
 
-/// 扫描 / 寻优共用的预算门:驻留内存(R × days)+ 总工作量
-/// ([`sandtable_core::sweep::sim_work`] 统一账),超限 Err(消息与 CLI 同文)。
+/// Shared budget gate for sweep / optimization: resident memory
+/// (R × days) + total work (unified accounting in
+/// [`sandtable_core::sweep::sim_work`]); over the limit returns Err (error
+/// text byte-identical to the CLI).
 pub(crate) fn check_sweep_budget(
     candidates: usize,
     replicates: u32,
@@ -54,16 +63,18 @@ pub(crate) fn check_sweep_budget(
     Ok(())
 }
 
-/// 取消令牌:活动任务在 replicate 边界轮询。
+/// Cancellation token: the active task polls at replicate boundaries.
 pub(crate) type CancelFlag = Arc<AtomicBool>;
 
-/// 活动长任务登记:桌面同一时刻只认一个活动令牌(`run_simulation`),
-/// 取消无需任务 id,前端 `cancel_run` 即可命中。
+/// Active long-task registry: the desktop recognizes only one active token
+/// at a time (`run_simulation`); cancellation needs no task id, the
+/// frontend's `cancel_run` can always hit it.
 #[derive(Default)]
 pub(crate) struct TaskRegistry(Mutex<Option<CancelFlag>>);
 
 impl TaskRegistry {
-    /// 登记新令牌(顶替遗留令牌——上一任务若因 panic 未清理,不堵新任务)。
+    /// Register a new token (replacing any stale token — if a previous task
+    /// panicked without cleanup, it must not block a new one).
     pub(crate) fn register(&self) -> CancelFlag {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let flag = Arc::new(AtomicBool::new(false));
@@ -71,12 +82,14 @@ impl TaskRegistry {
         flag
     }
 
-    /// 结束清理;返回被清走的令牌(测试据此断言登记生命周期)。
+    /// Finish and clean up; returns the removed token (tests assert the
+    /// registration lifecycle with this).
     pub(crate) fn take(&self) -> Option<CancelFlag> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
-    /// 置位活动令牌;无活动任务时为无操作。返回是否有任务被命中。
+    /// Set the active token; a no-op when there is no active task. Returns
+    /// whether a task was hit.
     pub(crate) fn cancel_active(&self) -> bool {
         let slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         match &*slot {
@@ -89,16 +102,19 @@ impl TaskRegistry {
     }
 }
 
-/// 逐 replicate 执行:每个 replicate 开跑前检查取消令牌,完成后上报一次进度。
-/// 取消返回 Err 且不产出半截结果——少 replicate 的 results 过不了实验层
-/// 汇总口径(CI₉₅ 按 replicate 数算),宁缺毋错。
+/// Run per replicate: check the cancellation token before each replicate
+/// starts and emit one progress report after it finishes. Cancellation
+/// returns Err and produces no partial results — results with too few
+/// replicates fail the experiment-layer aggregation convention (CI₉₅ is
+/// computed from the replicate count), so missing is better than wrong.
 pub(crate) fn run_replicates(
     cfg: &sandtable_core::config::SimConfig,
     replicates: u32,
     cancel: &CancelFlag,
     progress: &mut dyn FnMut(u32),
 ) -> Result<Vec<sandtable_core::metrics::RunMetrics>, String> {
-    // ST-AUD-11:不再预分配 with_capacity(超大门直接 abort),改按需 push。
+    // ST-AUD-11: no longer pre-allocating with_capacity (a huge cap aborts
+    // directly); push on demand instead.
     let mut results = Vec::new();
     for r in 0..replicates {
         if cancel.load(Ordering::Relaxed) {
@@ -113,8 +129,9 @@ pub(crate) fn run_replicates(
     Ok(results)
 }
 
-/// 运行仿真命令体:`{meta, config_hash, days_csv, results}`;与 wasm
-/// run_simulation_native 逐字段同构,days_csv 与 CLI simulate --out 同字节。
+/// Simulation command body: `{meta, config_hash, days_csv, results}`;
+/// field-by-field isomorphic with wasm run_simulation_native, and
+/// days_csv is byte-identical to CLI simulate --out.
 pub(crate) fn run_simulation_impl(
     yaml: &str,
     replicates: u32,
@@ -142,10 +159,13 @@ pub(crate) fn run_simulation_impl(
     }))
 }
 
-/// 运行仿真(异步长任务):CPU 重活在 spawn_blocking 线程跑,不占主线程/
-/// 异步运行时;逐 replicate 进度经 `onProgress` Channel 推给前端,取消走
-/// `cancel_run`(replicate 边界生效)。Channel 不能套 Option(非 Deserialize,
-/// 只能作裸命令参数),故 onProgress 为必传——前端唯一调用方同步更新。
+/// Run simulation (async long task): heavy CPU work runs on a
+/// spawn_blocking thread, keeping the main thread / async runtime free;
+/// per-replicate progress is pushed to the frontend over the `onProgress`
+/// Channel, cancellation goes through `cancel_run` (effective at replicate
+/// boundaries). A Channel cannot be wrapped in Option (not Deserialize —
+/// it can only be a bare command argument), so onProgress is mandatory;
+/// the sole frontend caller updates in sync.
 #[tauri::command]
 pub(crate) async fn run_simulation(
     yaml: String,
@@ -167,8 +187,10 @@ pub(crate) async fn run_simulation(
     out
 }
 
-/// 取消活动长任务(`run_simulation`);replicate 边界生效,已结束/无任务时
-/// 为无操作。返回是否命中活动任务(前端据此提示)。
+/// Cancel the active long task (`run_simulation`); effective at replicate
+/// boundaries, a no-op if the task already finished or none is running.
+/// Returns whether an active task was hit (the frontend shows a hint
+/// accordingly).
 #[tauri::command]
 pub(crate) fn cancel_run(state: State<'_, TaskRegistry>) -> bool {
     state.cancel_active()

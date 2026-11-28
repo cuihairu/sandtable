@@ -1,20 +1,23 @@
-//! 排名面:约束感知排序(Ranking 枚举,hard_pass 分层 + 层内 Pareto)。
+//! Ranking surface: constraint-aware ordering (the Ranking enum, hard_pass
+//! tiers + intra-tier Pareto).
 
 use super::fitness::{rank_and_crowd, Fitness, ParetoFit};
 use super::result::GenerationStats;
 use super::spec::{OptimMode, OptimSpec};
 use crate::sweep::{CandidateResult, SweepRng};
 
-/// 种群适应度的两种形态:主循环单份,精英序 / 锦标赛 / 统计按形态分支。
+/// The two fitness shapes of a population: one copy in the main loop; elite
+/// order / tournament / statistics branch on the shape.
 #[derive(Debug, Clone)]
 pub(super) enum Ranking {
-    /// 字典序适应度(evolutionary)
+    /// Lexicographic fitness (evolutionary)
     Evo(Vec<Fitness>),
-    /// 层级 + 拥挤距离(pareto)
+    /// Strata + crowding distance (pareto)
     Pareto(Vec<ParetoFit>),
 }
 
-/// ParetoFit 全序:hard_pass 降 → rank 升 → crowding 降(同分保评估序)。
+/// ParetoFit total order: hard_pass descending → rank ascending → crowding
+/// descending (ties keep evaluation order).
 pub(super) fn cmp_pareto(a: &ParetoFit, b: &ParetoFit) -> std::cmp::Ordering {
     b.hard_pass
         .cmp(&a.hard_pass)
@@ -50,7 +53,8 @@ impl Ranking {
         }
     }
 
-    /// 精英索引:按适应度降序前 elite 个(稳定排序,同分保评估序)。
+    /// Elite indices: the top elite by descending fitness (stable sort; ties
+    /// keep evaluation order).
     pub(super) fn elite_order(&self, elite: usize) -> Vec<usize> {
         let mut order: Vec<usize> = (0..self.len()).collect();
         match self {
@@ -69,7 +73,8 @@ impl Ranking {
         order
     }
 
-    /// 锦标赛选择(size 2):随机抽两个索引,适应度高者胜。
+    /// Tournament selection (size 2): draw two random indices; higher fitness
+    /// wins.
     pub(super) fn tournament(&self, rng: &mut SweepRng) -> usize {
         let n = self.len();
         let a = (rng.next_f64() * n as f64) as usize % n;
@@ -92,7 +97,8 @@ impl Ranking {
         }
     }
 
-    /// 逐代统计(收敛信号;population 级,不是子代批)。
+    /// Per-generation statistics (convergence signal; population level, not the
+    /// offspring batch).
     pub(super) fn gen_stats(
         &self,
         generation: u32,
@@ -121,8 +127,10 @@ impl Ranking {
                 front0: 0,
             },
             Ranking::Pareto(fits) => {
-                // 最优层 = hard_pass 最大的层;best 记代表点(前沿 0 拥挤
-                // 距离最大者)的首目标折算值,front0 记前沿规模
+                // Best stratum = the one with the largest hard_pass; best
+                // records the representative point's (front 0's largest
+                // crowding distance) first folded objective value, front0
+                // records the front size
                 let max_pass = fits
                     .iter()
                     .filter(|f| f.rank != u32::MAX)
@@ -170,7 +178,8 @@ impl Ranking {
         }
     }
 
-    /// 末代最优层信息(pareto 用):返回 (max_pass, 前沿 0 索引按拥挤距离降序)。
+    /// Best-stratum info for the final generation (pareto use): returns
+    /// (max_pass, front-0 indices sorted by descending crowding distance).
     pub(super) fn pareto_front(&self) -> Option<(u32, Vec<usize>)> {
         let fits = match self {
             Ranking::Pareto(f) => f,

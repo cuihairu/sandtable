@@ -1,12 +1,14 @@
-//! Sandtable CLI(壳层,文档 10 章)。
+//! Sandtable CLI (shell, doc ch. 10).
 //!
-//! 职责:参数解析、文件 I/O、环境 meta;仿真与统计全部在 sandtable-core。
-//! 退出码约定:0 成功;1 运行失败;2 配置 / 参数错误。
+//! Responsibilities: argument parsing, file I/O, environment meta; simulation
+//! and statistics all live in sandtable-core.
+//! Exit codes: 0 success; 1 runtime failure; 2 config / parameter error.
 //!
-//! 入口只留子命令分发(run());按域拆分:args(clap 参数)/ output
-//! (CSV / meta / Parquet 输出整形)/ query(DuckDB 只读查询)/ surrogate
-//! / disttest / recommend(独立子命令);analyze / params / project /
-//! report / scaffold 为既有子模块。
+//! The entry point keeps only subcommand dispatch (run()); split by domain:
+//! args (clap parameters) / output (CSV / meta / Parquet output shaping) /
+//! query (DuckDB read-only queries) / surrogate / disttest / recommend
+//! (standalone subcommands); analyze / params / project / report / scaffold
+//! are existing submodules.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,12 +44,18 @@ use output::write_parquet;
 #[cfg(feature = "duckdb")]
 use query::{print_table, run_query};
 
-/// 桌面 / CLI 扫描与寻优的仿真规模预算(文档 09/12 章;ST-AUD-17/19 / I-017/I-019,
-/// 桌面路径此前无规模 / 仿真量门,仅靠 core 候选与 replicates 上限兜底):
-/// - 规模门 `players × days ≤ core::config::MAX_SIM_SCALE`(五壳层共用同一常量);
-/// - 单候选驻留内存门 `replicates × days ≤ MAX_CLI_REPLICATE_DAYS`(每 replicate
-///   持 `days` 个 DayStats,rayon 并行时线程数份在飞,大 R × 大 days 即 OOM 源);
-/// - 总工作量门 [`core::sweep::sim_work`] ≤ [`MAX_CLI_SIM_WORK`](候选 × R × players × days)。
+/// Simulation scale budgets for desktop / CLI sweep and optimization
+/// (doc ch. 09/12; ST-AUD-17/19 / I-017/I-019 — the desktop path previously
+/// had no scale / simulation-volume gate and relied only on the core's
+/// candidate and replicate caps as a backstop):
+/// - scale gate `players × days ≤ core::config::MAX_SIM_SCALE` (one constant
+///   shared by all five shells);
+/// - per-candidate resident-memory gate `replicates × days ≤
+///   MAX_CLI_REPLICATE_DAYS` (each replicate holds `days` DayStats; with rayon
+///   parallelism a thread's worth are in flight, so large R × large days is
+///   an OOM source);
+/// - total work gate [`core::sweep::sim_work`] ≤ [`MAX_CLI_SIM_WORK`]
+///   (candidates × R × players × days).
 pub const MAX_CLI_REPLICATE_DAYS: u64 = 2_000_000;
 pub const MAX_CLI_SIM_WORK: u64 = 1_000_000_000;
 
@@ -61,7 +69,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-/// 配置错误以退出码 2 报告(文档 10 章),其余走 anyhow(退出码 1)。
+/// Config errors report with exit code 2 (doc ch. 10); everything else goes
+/// through anyhow (exit code 1).
 fn load_config(scenario: Option<&Path>, over: &Overrides) -> Result<core::config::SimConfig, i32> {
     let mut cfg = match scenario {
         Some(path) => {
@@ -113,12 +122,15 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                     return Ok(std::process::ExitCode::from(2));
                 }
             }
-            // ST-AUD-17/19 / I-017/I-019:预算账在物化候选 **之前** 先算
-            // (candidate_count 纯计数不展开),统一 sim_work 口径收紧驻留内存
-            // (R × days)与总工作量(候选 × R × players × days)两扇门——桌面
-            // 路径此前仅靠 core 候选 / replicates 上限兜底,大 R × 大 days
-            // 仍会 OOM。规模门(players × days)已由 load_experiment_str →
-            // into_config → config::validate 统一把关,不重复判界。
+            // ST-AUD-17/19 / I-017/I-019: compute the budget ledger **before**
+            // materializing candidates (candidate_count is a pure count, no
+            // expansion), tightening both the resident-memory gate (R × days)
+            // and total-work gate (candidates × R × players × days) under one
+            // sim_work convention — the desktop path previously relied only
+            // on core candidate / replicate caps as a backstop, and large
+            // R × large days still caused OOM. The scale gate (players ×
+            // days) is already handled by load_experiment_str → into_config
+            // → config::validate, so no duplicate boundary check here.
             let count = match spec.candidate_count() {
                 Ok(c) => c,
                 Err(e) => {
@@ -154,8 +166,9 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                 spec.mode
             );
 
-            // 候选间并行(文档 11 章);run_candidate 纯函数,collect 保序 →
-            // 输出顺序与线程数无关
+            // Candidates in parallel (doc ch. 11); run_candidate is pure and
+            // collect preserves order → output order is independent of the
+            // thread count
             use rayon::prelude::*;
             let t0 = std::time::Instant::now();
             let results: Vec<core::sweep::CandidateResult> = candidates
@@ -246,9 +259,10 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                     return Ok(std::process::ExitCode::from(2));
                 }
             }
-            // ST-AUD-17/19 / I-017/I-019:寻优同样收紧驻留内存 / 总工作量两扇门
-            // (候选数 = population × (generations + 1),同 validate 口径);
-            // 规模门由加载器统一把关。
+            // ST-AUD-17/19 / I-017/I-019: optimization tightens the same
+            // resident-memory / total-work gates (candidate count =
+            // population × (generations + 1), matching validate's convention);
+            // the scale gate is checked centrally by the loader.
             let count = spec.population as usize * (spec.generations as usize + 1);
             let rd = core::sweep::sim_work(1, spec.replicates, 1, cfg.days);
             if rd > MAX_CLI_REPLICATE_DAYS {
@@ -307,7 +321,9 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
             match (&result.best, result.best_fitness) {
                 (Some(b), Some(f)) => {
                     if is_pareto {
-                        // 多目标无单一最优:best = 代表点(前沿 0 拥挤距离最大者)
+                        // Multi-objective has no single optimum: best is the
+                        // representative point (front 0's largest crowding
+                        // distance)
                         println!(
                             "最优前沿:{} 个非支配解 · 代表点 hard_pass {}/{} · 首目标 {:.4} · {:?}",
                             result.front0.len(),
@@ -524,7 +540,8 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                 }
                 ProjectCmd::Check { archive } => project::check(&archive),
             };
-            // 校验 / 路径纪律 / 哈希失败都是配置类错误,退出码 2
+            // Validation / path-discipline / hash failures are all config
+            // errors, exit code 2
             if let Err(e) = r {
                 eprintln!("项目错误: {e:#}");
                 return Ok(std::process::ExitCode::from(2));
@@ -591,8 +608,9 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
                 Ok(c) => c,
                 Err(code) => return Ok(std::process::ExitCode::from(code as u8)),
             };
-            // replicates=0 时 (0..0) 产出空 Vec,results[0] 越界 panic;
-            // 与 MCP / wasm 同口径在壳层拒收(退出码 2)
+            // With replicates=0, (0..0) produces an empty Vec and results[0]
+            // panics with an out-of-bounds access; reject it at the shell
+            // just like MCP / wasm do (exit code 2)
             if replicates == 0 {
                 eprintln!("参数错误: replicates 至少为 1");
                 return Ok(std::process::ExitCode::from(2));
@@ -681,7 +699,7 @@ fn run() -> anyhow::Result<std::process::ExitCode> {
             let mut vals_a = Vec::with_capacity(replicates as usize);
             let mut vals_b = Vec::with_capacity(replicates as usize);
             for r in 0..replicates {
-                // 同 r 同种子:CRN 配对
+                // Same r, same seed: CRN pairing
                 let a = core::sim::run(&cfg_a, r);
                 let b = core::sim::run(&cfg_b, r);
                 match (key.extract(&a), key.extract(&b)) {

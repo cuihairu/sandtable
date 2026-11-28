@@ -1,4 +1,5 @@
-//! 校准工具链测试:数据驱动、路径与错误语义、内核统计复用。
+//! Calibration toolchain tests: data-driven behavior, path and error
+//! semantics, kernel statistics reuse.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,8 @@ use super::*;
 const SCENARIO: &str =
     "schema_version: \"1\"\nscenario: {population: 100, duration: \"7d\", seed: 7}\n";
 
-/// 兄弟测试模块(tests_xlsx)复用同一场景:CSV 与 XLSX 等价性要同一份仿真输入。
+/// The sibling test module (tests_xlsx) reuses this same scenario: CSV/XLSX
+/// equivalence requires identical simulation input.
 pub(crate) const XLSX_SCENARIO: &str = SCENARIO;
 
 fn temp_dir(tag: &str) -> PathBuf {
@@ -95,34 +97,39 @@ fn calibrate_rejects_bad_mapping_zero_and_path_escape() {
     let err = calibrate_native(&input(&dir, escape)).unwrap_err();
     assert!(err.contains("路径必须留在数据目录内"), "{err}");
 
-    // Windows 盘符:join 会整体替换路径,必须显式拒绝(I-009)。
+    // Windows drive prefix: join would replace the whole path, must be
+    // explicitly refused (I-009).
     let drive = "series:\n  win_rate:\n    file: C:/Windows/win.ini\n    day_column: cohort_day\n    value_column: v\n    aggregation: sum\n";
     let err = calibrate_native(&input(&dir, drive)).unwrap_err();
     assert!(err.contains("路径必须留在数据目录内"), "{err}");
 
-    // 绝对 POSIX 路径同样拒绝(I-009)。
+    // Absolute POSIX paths refused as well (I-009).
     let abs = "series:\n  win_rate:\n    file: /etc/passwd\n    day_column: cohort_day\n    value_column: v\n    aggregation: sum\n";
     let err = calibrate_native(&input(&dir, abs)).unwrap_err();
     assert!(err.contains("路径必须留在数据目录内"), "{err}");
 
-    // 错误信息不回显原始单元格值(I-009)。
+    // Error messages never echo raw cell values (I-009).
     fs::write(dir.join("bad.csv"), "cohort_day,v\n3,not-a-number\n").unwrap();
     let bad = "series:\n  win_rate:\n    file: bad.csv\n    day_column: cohort_day\n    value_column: v\n    aggregation: sum\n";
     let err = calibrate_native(&input(&dir, bad)).unwrap_err();
     assert!(!err.contains("not-a-number"), "{err}");
 
-    // 2026-11-05 审核发现 5:合法文件名内「..」子串(如 v2..final.csv)与
-    // POSIX 冒号(a:b.csv)不属穿越/盘符,不得误拒——旧 `file.contains("..")`
-    // 与 `bytes[1]==':'` 检查会拒绝此前合法的 mapping 文件。
+    // 2026-11-05 review finding 5: a ".." substring inside a legal filename
+    // (e.g. v2..final.csv) and a POSIX colon (a:b.csv) are neither traversal
+    // nor a drive prefix and must not be refused — the old
+    // `file.contains("..")` and `bytes[1]==':'` checks would reject mapping
+    // files that had been legal.
     fs::write(dir.join("v2..final.csv"), "cohort_day,v\n3,1\n").unwrap();
     let dots = "series:\n  win_rate:\n    file: v2..final.csv\n    day_column: cohort_day\n    value_column: v\n    aggregation: sum\n";
     let out = calibrate_native(&input(&dir, dots));
     assert!(out.is_ok(), "v2..final.csv 应可读: {out:?}");
 }
 
-/// 2026-11-05 审核发现:POSIX 合法文件名 a:b.csv 含冒号,但 Windows 上冒号是
-/// NTFS 备用数据流(ADS)分隔符,该文件名非法——冒号用例仅在非 Windows 平台跑,
-/// Windows 上以不含冒号的合法文件名替代(冒号用例本身无 Windows 对应语义)。
+/// 2026-11-05 review finding: the POSIX-legal filename a:b.csv contains a
+/// colon, but on Windows a colon is the NTFS alternate data stream (ADS)
+/// separator and the filename is illegal — the colon case runs only on
+/// non-Windows platforms; Windows uses a legal colon-free filename instead
+/// (the colon case itself has no Windows equivalent semantics).
 #[cfg(not(windows))]
 #[test]
 fn calibrate_accepts_posix_colon_filename() {

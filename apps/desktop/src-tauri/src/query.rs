@@ -1,16 +1,22 @@
-//! DuckDB 查询命令域(桌面壳):只读 SQL 白名单 + 输入视图注册 +
-//! 单元格转文本。SQL 只读结果,不进仿真路径。
+//! DuckDB query command domain (desktop shell): read-only SQL whitelist +
+//! input view registration + cell-to-text conversion. SQL only reads
+//! results and never enters the simulation path.
 
 use std::path::{Path, PathBuf};
 
-/// 本地分析层(文档 09 章红线:DuckDB 只读结果,不进仿真路径):输入文件
-/// 按词根注册视图(summary.csv → summary;parquet 走 read_parquet),跑 SQL
-/// 返回 `{columns, rows}`;与 CLI `query` 子命令同源(视图名 is_ident 拦注入、
-/// 列名走 DESCRIBE、单元格转显示文本)。SQL 只允许只读 SELECT/WITH(禁止
-/// 文件表函数与写语句)。input 路径经 canonicalize 解析为存在且为普通文件
-/// (拒目录/缺失/符号链接逃逸);本命令读的是**用户自选的结果文件**(对话框/
-/// 手输路径/下载目录,设计见 docs 18 Phase 7 第 5-6 步),并非单一「应用
-/// 数据目录」下的文件,故不做单目录限定——只读边界由 SQL 词表承担。
+/// Local analysis layer (doc ch. 09 red line: DuckDB only reads results,
+/// never enters the simulation path): input files are registered as views
+/// by stem (summary.csv → summary; parquet uses read_parquet), SQL runs and
+/// returns `{columns, rows}`; same source as the CLI `query` subcommand
+/// (view names gated by is_ident against injection, columns from DESCRIBE,
+/// cells converted to display text). SQL allows only read-only SELECT/WITH
+/// (file table functions and write statements are forbidden). Input paths
+/// are canonicalized to an existing regular file (rejecting directories,
+/// missing paths, and symlink escapes); this command reads **user-selected
+/// result files** (dialog / typed path / download directory, design in
+/// doc 18 Phase 7 steps 5-6), not files under a single "application data
+/// directory", so there is no single-directory restriction — the read-only
+/// boundary is enforced by the SQL word whitelist.
 #[tauri::command]
 pub(crate) fn query(inputs: Vec<String>, sql: String) -> Result<serde_json::Value, String> {
     use duckdb::types::ValueRef;
@@ -41,8 +47,9 @@ pub(crate) fn query(inputs: Vec<String>, sql: String) -> Result<serde_json::Valu
             .map_err(|e| format!("注册视图 {stem} 失败: {e}"))?;
     }
 
-    // 列名取自 DESCRIBE(计划期元数据,不执行查询体):prepare 阶段的
-    // C API 不暴露结果列,column_names 要执行后才可用
+    // Column names come from DESCRIBE (planning-time metadata, the query
+    // body is not executed): the prepare-stage C API does not expose result
+    // columns, column_names only becomes available after execution.
     let mut desc = conn
         .prepare(&format!("DESCRIBE {sql}"))
         .map_err(|e| format!("查询准备失败: {e}"))?;
@@ -88,9 +95,10 @@ pub(crate) fn query(inputs: Vec<String>, sql: String) -> Result<serde_json::Valu
     Ok(serde_json::json!({ "columns": names, "rows": rows }))
 }
 
-/// SQL 白名单(I-010):仅允许只读 SELECT / WITH 查询。DuckDB 的文件表函数
-/// (read_csv_auto / read_parquet 等)与写语句(COPY / INSERT / CREATE 等)一律
-/// 拒绝,防止 WebView 借 query 读任意本地文件或落盘。
+/// SQL whitelist (I-010): only read-only SELECT / WITH queries are allowed.
+/// DuckDB file table functions (read_csv_auto / read_parquet etc.) and write
+/// statements (COPY / INSERT / CREATE etc.) are all rejected, preventing the
+/// WebView from reading arbitrary local files or writing to disk via query.
 pub(crate) fn validate_query_sql(raw: &str) -> Result<&str, String> {
     let sql = raw.trim().trim_end_matches(';').trim();
     if sql.is_empty() {
@@ -100,12 +108,17 @@ pub(crate) fn validate_query_sql(raw: &str) -> Result<&str, String> {
     if !(upper.starts_with("SELECT ") || upper.starts_with("WITH ")) {
         return Err("查询仅允许只读 SELECT/WITH 语句".into());
     }
-    // 文件表函数与写语句:即使语句以 SELECT 开头,内部仍可引用文件表函数
-    // (read_csv_auto / read_parquet 读任意本地路径)或借子句落盘,一律拦截。
-    // 2026-11-05 审核发现:词表原缺 read_text/read_blob(标量文件读取)与
-    // read_ndjson/read_json_objects/parquet_scan/glob(文件表函数),可借
-    // `SELECT * FROM read_text('/etc/passwd')` 绕 SELECT 前缀读任意文件;
-    // 补齐全部 DuckDB 文件访问/写入口(含 glob 路径枚举、INSTALL/LOAD 等)。
+    // File table functions and write statements: even when a statement
+    // starts with SELECT, it can still reference file table functions
+    // (read_csv_auto / read_parquet reading arbitrary local paths) or write
+    // to disk through a clause — block all of them.
+    // 2026-11-05 audit finding: the word list originally lacked
+    // read_text/read_blob (scalar file reads) and read_ndjson/
+    // read_json_objects/parquet_scan/glob (file table functions), so
+    // `SELECT * FROM read_text('/etc/passwd')` could bypass the SELECT
+    // prefix check and read arbitrary files; all DuckDB file access / write
+    // entry points are now included (glob path enumeration, INSTALL/LOAD,
+    // etc.).
     for word in [
         "READ_CSV_AUTO",
         "READ_CSV",
@@ -147,7 +160,7 @@ pub(crate) fn validate_query_sql(raw: &str) -> Result<&str, String> {
     Ok(sql)
 }
 
-/// 词边界检查(ASCII):`SELECT` 与 `SELECTED` 不混同。
+/// Word-boundary check (ASCII): `SELECT` and `SELECTED` are not confused.
 pub(crate) fn contains_word(haystack: &str, word: &str) -> bool {
     let bytes = haystack.as_bytes();
     let w = word.as_bytes();
@@ -166,8 +179,9 @@ pub(crate) fn contains_word(haystack: &str, word: &str) -> bool {
     })
 }
 
-/// 校验输入路径存在且为普通文件(I-010):canonicalize 消除 .. 与符号链接,
-/// 拒绝目录与非普通文件。
+/// Verify an input path exists and is a regular file (I-010):
+/// canonicalize resolves `..` and symlinks; directories and non-regular
+/// files are rejected.
 pub(crate) fn resolve_query_input(raw: &str) -> Result<PathBuf, String> {
     if raw.trim().is_empty() {
         return Err("输入路径不可为空".into());
@@ -183,7 +197,8 @@ pub(crate) fn resolve_query_input(raw: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-/// 视图名须是合法标识符(拼进 DDL,注入在注册处拦截)。
+/// A view name must be a valid identifier (it is spliced into DDL, so
+/// injection is blocked at registration).
 pub(crate) fn is_ident(s: &str) -> bool {
     let mut cs = s.chars();
     matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')

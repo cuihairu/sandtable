@@ -1,10 +1,15 @@
-//! HTML 报告(Phase 5,文档 9/10 章):读已落盘产物 → 单文件自包含 HTML。
+//! HTML report (Phase 5, doc ch. 9/10): read persisted artifacts → a single
+//! self-contained HTML file.
 //!
-//! 纪律:
-//! - 只读文件,不重新仿真(与 `query` 同一条:产物 → 报告,仿真路径之外);
-//! - 发现什么渲染什么,缺失的板块跳过,页首列出实际读取的源;
-//! - 输出内联 CSS + 手写内联 SVG,无 CDN、无 JS,离线双击可开;
-//! - 一个源文件都找不到则报错(调用方走退出码 2)。
+//! Discipline:
+//! - Reads files only, never re-simulates (the same rule as `query`:
+//!   artifacts → report, outside the simulation path);
+//! - Render whatever is found, skip missing sections, list the sources
+//!   actually read at the top of the page;
+//! - Output is inline CSS + hand-written inline SVG: no CDN, no JS, opens
+//!   offline with a double click;
+//! - Errors if not a single source file is found (the caller exits with
+//!   code 2).
 
 use std::path::PathBuf;
 
@@ -17,7 +22,8 @@ mod svg;
 pub(crate) use data::*;
 pub(crate) use html::*;
 
-/// 渲染报告。输入是目录(发现约定文件)或直接给的产物文件。
+/// Render the report. Inputs are directories (convention files discovered)
+/// or artifact files given directly.
 pub fn render(inputs: &[PathBuf]) -> anyhow::Result<String> {
     let mut src = Sources::default();
     for input in inputs {
@@ -45,10 +51,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// I-026 · HTML 分群画像与 report.json 一致性:某 replicate 缺该分群时
-    /// (索引错位/空群被省),均值除数必须跟实际匹配条目数——旧代码除以
-    /// results.len(),缺席把均值稀释一半;均值聚合走内核 summarize,
-    /// 流失率为合并口径(churned 合计 / count 合计)。
+    /// I-026 · consistency of the HTML cohort profile with report.json: when
+    /// some replicate lacks a cohort (index misalignment / empty cohorts
+    /// omitted), the mean's divisor must match the actually matched entry
+    /// count — the old code divided by results.len(), so absence diluted the
+    /// mean by half; mean aggregation goes through the kernel's summarize,
+    /// and churn rate uses the merged contract (churned total / count
+    /// total).
     #[test]
     fn population_means_divide_by_matched_entries() {
         let report = json!({
@@ -75,11 +84,13 @@ mod tests {
         src.push_json("report.json", report);
         let mut body = String::new();
         section_population(&mut body, &src);
-        // casual:两 replicate 齐,均值 = (2+4)/2 等;流失率合并 24/160 = 15%
+        // casual: both replicates present, mean = (2+4)/2 etc.; churn merged
+        // 24/160 = 15%
         assert!(body.contains(
             "<tr><td>casual</td><td>80</td><td>15.00%</td><td>3.0000</td><td>120.00</td><td>20.0000</td></tr>"
         ));
-        // core:仅 1 replicate 有,均值不得被 n=2 稀释(旧代码得 2.5000/100.00/20.0000)
+        // core: present in only 1 replicate, the mean must not be diluted by
+        // n=2 (the old code gave 2.5000/100.00/20.0000)
         assert!(body.contains(
             "<tr><td>core</td><td>20</td><td>10.00%</td><td>5.0000</td><td>200.00</td><td>40.0000</td></tr>"
         ));

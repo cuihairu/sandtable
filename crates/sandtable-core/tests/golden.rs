@@ -1,8 +1,11 @@
-//! 黄金快照(文档 19 章):确定性回归的最低保障。
+//! Golden snapshots (doc ch. 19): the minimum guarantee of deterministic
+//! regression.
 //!
-//! 同配置同种子重跑,完整报告必须逐字节一致。快照文件由
+//! Rerun with the same config and seed; the full report must be byte-identical.
+//! Snapshot files are generated explicitly with
 //! `SANDTABLE_WRITE_GOLDEN=1 cargo test -p sandtable-core --test golden`
-//! 显式生成——模型语义变化时快照 diff 就是最直观的变更审查材料。
+//! — when model semantics change, the snapshot diff is the most direct
+//! change-review material.
 
 use std::path::PathBuf;
 
@@ -44,12 +47,15 @@ fn golden_snapshot_byte_identical() {
     assert_eq!(json, expected, "输出与黄金快照不一致:模型语义发生了变化");
 }
 
-/// 记录值机器核验(审核发现 2026-11-04):94a7d40 闭环记录曾把新默认快照
-/// 误记为「win_rate 0.986、casual mean_level 7.04」,实际快照为
-/// 0.0649/0.0386、3.598/3.585。本测试把 todo.md 记录值与快照绑定,任何
-/// 一侧漂移即红——防止再次出现「记录与快照不符」且掩盖默认平衡变化。
-/// 该变化本身是有意的(config.rs:172-177 注释「低练度打不过、练级成长后
-/// 逐层解锁——胜率呈上升→平台→饱和梯度」,非 0/100 双峰)。
+/// Machine verification of recorded values (audit finding 2026-11-04): the
+/// 94a7d40 loop-record once mis-recorded the new default snapshot as
+/// "win_rate 0.986, casual mean_level 7.04", while the actual snapshot is
+/// 0.0649/0.0386 and 3.598/3.585. This test binds the todo.md recorded values
+/// to the snapshot; drift on either side goes red — preventing a repeat of
+/// "records disagree with the snapshot" masking a default-balance change.
+/// That change itself was intentional (config.rs:172-177 comment: "low level
+/// cannot win; leveling unlocks each stratum in turn — win_rate follows a
+/// rise → plateau → saturation gradient", not a 0/100 bimodal split).
 #[test]
 fn golden_recorded_balance_values_match_snapshot() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden_report.json");
@@ -84,7 +90,8 @@ fn golden_recorded_balance_values_match_snapshot() {
     );
 }
 
-/// 把相邻拼接的多个 JSON 对象解析为数组(serde_json 流式读多个值)。
+/// Parse adjacently concatenated JSON objects into an array (serde_json
+/// streams multiple values).
 fn parse_concatenated_json(raw: &str) -> Vec<serde_json::Value> {
     serde_json::Deserializer::from_str(raw)
         .into_iter::<serde_json::Value>()

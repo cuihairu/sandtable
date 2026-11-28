@@ -1,13 +1,17 @@
-//! 项目打包(文档 9/10 章):场景 / 实验(可选产物)→ 单个 `.sandtable`
-//! 归档(zip + manifest v1)。
+//! Project packaging (doc ch. 9/10): scenarios / experiments (optionally
+//! artifacts) → a single `.sandtable` archive (zip + manifest v1).
 //!
-//! 纪律(文档 9 章「项目打包」):
-//! - Project 是配置组织单元,不新增仿真语义;包内容就是普通配置文件,
-//!   展开(restore/unpack)后 `simulate` / `sweep` 直接可跑;
-//! - 导入即全量校验:manifest 结构、路径纪律、逐条 sha256、归档文件集合
-//!   与清单严格相等、scenario / experiment 逐个加载校验;坏条目逐条报完
-//!   再失败(同 params import),不静默跳过;
-//! - 确定性:条目按路径排序、归档时间戳固定,同目录两次打包字节一致。
+//! Discipline (doc ch. 9 "project packaging"):
+//! - Project is a config organization unit, adding no simulation semantics;
+//!   the package contents are ordinary config files, and after unpacking
+//!   (restore/unpack) `simulate` / `sweep` run directly;
+//! - Import is full validation: manifest structure, path discipline,
+//!   per-entry sha256, archive file set strictly equal to the listing, and
+//!   each scenario / experiment loaded and validated; bad entries are all
+//!   reported before failing (same as params import), never silently
+//!   skipped;
+//! - Determinism: entries sorted by path, archive timestamps fixed; packing
+//!   the same directory twice yields identical bytes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -20,16 +24,20 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MANIFEST: &str = "manifest.json";
-/// 归档内固定时间戳(zip 格式起点 1980-01-01):打包产物只随内容变化。
+/// Fixed in-archive timestamp (zip format epoch 1980-01-01): packed
+/// artifacts change only with content.
 const FIXED_MTIME: (u16, u8, u8, u8, u8, u8) = (1980, 1, 1, 0, 0, 0);
 
-/// 归档资源上限(I-027 · zip bomb 防护):zip 声明的压缩尺寸与解压后尺寸
-/// 没有自然关系,小条目可膨胀到 GB 级直至 OOM。上限取「合法项目包的数倍」:
-/// 结果 JSON 单条至多数十 MB,manifest 是机器生成的小 JSON。
+/// Archive resource caps (I-027 · zip bomb protection): a zip's declared
+/// compressed size has no natural relation to the expanded size; a small
+/// entry can inflate to GBs until OOM. Caps are set at "several times a
+/// legitimate project package": a single result JSON is at most tens of MB,
+/// and the manifest is a small machine-generated JSON.
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
-/// 条目数上限(manifest 与归档同口径,归档多 1 件 manifest)
+/// Entry count cap (same terms for manifest and archive; the archive holds
+/// 1 more — the manifest)
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,8 +81,9 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
-/// 路径纪律(文档 9 章):相对、正斜杠、两段 `<目录>/<文件>`、无 `..` /
-/// 盘符;kind 决定所属目录,scenario / experiment 须为 .yaml。
+/// Path discipline (doc ch. 9): relative, forward slashes, exactly two
+/// segments `<dir>/<file>`, no `..` / drive letters; kind determines the
+/// owning directory, and scenario / experiment entries must be .yaml.
 fn check_entry_path(path: &str, kind: Kind) -> anyhow::Result<()> {
     if path.contains('\\') {
         bail!("路径须用正斜杠: {path}");
@@ -99,8 +108,9 @@ fn check_entry_path(path: &str, kind: Kind) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 收集项目目录(一层):scenarios/*.yaml、experiments/*.yaml、results/*。
-/// 清单约定之外的条目报错(不静默丢弃)。
+/// Collect the project directory (one level): scenarios/*.yaml,
+/// experiments/*.yaml, results/*. Entries outside the manifest convention
+/// error out (never silently dropped).
 fn collect_dir(dir: &Path) -> anyhow::Result<BTreeMap<String, (Kind, Vec<u8>)>> {
     let mut files = BTreeMap::new();
     let mut errors: Vec<String> = Vec::new();
@@ -108,7 +118,8 @@ fn collect_dir(dir: &Path) -> anyhow::Result<BTreeMap<String, (Kind, Vec<u8>)>> 
         let sub = dir.join(kind.dir());
         let rd = match fs::read_dir(&sub) {
             Ok(rd) => rd,
-            // results 可缺省;另两个目录缺失按空处理(允许只带其一)
+            // results may be absent; the other two directories missing are
+            // treated as empty (any single one is allowed)
             Err(e) if kind == Kind::Result && e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => {
@@ -151,7 +162,8 @@ fn collect_dir(dir: &Path) -> anyhow::Result<BTreeMap<String, (Kind, Vec<u8>)>> 
             }
         }
     }
-    // 项目根下除三个约定目录(与旧清单)之外,出现任何条目都报错
+    // Any entry under the project root other than the three convention
+    // directories (and the old listing) errors out
     if let Ok(rd) = fs::read_dir(dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -186,7 +198,8 @@ fn counts(manifest: &Manifest) -> (usize, usize, usize) {
     (ns, ne, nr)
 }
 
-/// 打包项目目录为 `.sandtable` 归档(文档 9 章契约)。
+/// Pack a project directory into a `.sandtable` archive (doc ch. 9
+/// contract).
 pub fn pack(dir: &Path, out: &Path) -> anyhow::Result<()> {
     if !dir.is_dir() {
         bail!("项目目录不存在: {}", dir.display());
@@ -213,8 +226,9 @@ pub fn pack(dir: &Path, out: &Path) -> anyhow::Result<()> {
         name,
         entries,
     };
-    // manifest 用 JSON:机器生成的打包元数据,序列化字节稳定,
-    // 浏览器端零依赖可解析(Web 侧加载项目文件,文档 22 章)
+    // The manifest uses JSON: machine-generated packing metadata with stable
+    // serialized bytes, parseable in the browser with zero dependencies
+    // (the web side loads project files, doc ch. 22)
     let manifest_json = serde_json::to_string_pretty(&manifest).context("manifest 序列化失败")?;
 
     let file = fs::File::create(out).with_context(|| format!("创建 {} 失败", out.display()))?;
@@ -248,7 +262,8 @@ fn read_entry(ar: &mut zip::ZipArchive<fs::File>, name: &str, max: u64) -> anyho
     let zr = ar
         .by_name(name)
         .with_context(|| format!("归档读取 {name} 失败"))?;
-    // I-027 · take(max + 1) 探超限:多读 1 字节即停,不把炸弹整体载入内存
+    // I-027 · take(max + 1) probes overrun: stop after reading 1 extra byte,
+    // never loading the whole bomb into memory
     let mut buf = Vec::new();
     zr.take(max + 1)
         .read_to_end(&mut buf)
@@ -259,13 +274,15 @@ fn read_entry(ar: &mut zip::ZipArchive<fs::File>, name: &str, max: u64) -> anyho
     Ok(buf)
 }
 
-/// 读归档并校验 manifest 结构:schema_version、路径不重复、归档文件集合
-/// 与清单严格相等(多一件少一件都报错)。
+/// Read the archive and validate manifest structure: schema_version, no
+/// duplicate paths, archive file set strictly equal to the listing (both
+/// extra and missing entries error).
 fn read_archive(path: &Path) -> anyhow::Result<(Manifest, BTreeMap<String, Vec<u8>>)> {
     let f = fs::File::open(path).with_context(|| format!("打开 {} 失败", path.display()))?;
     let mut ar = zip::ZipArchive::new(f)
         .with_context(|| format!("{} 不是有效的 zip 归档", path.display()))?;
-    // I-027 · 条目数上限先于 names 集合构建:central directory 可声明海量条目
+    // I-027 · the entry count cap precedes building the names set: the
+    // central directory can declare a huge number of entries
     if ar.len() > MAX_ENTRIES + 1 {
         bail!(
             "归档条目数 {} 超上限 {}(含 manifest)",
@@ -310,7 +327,8 @@ fn read_archive(path: &Path) -> anyhow::Result<(Manifest, BTreeMap<String, Vec<u
         }
     }
     for e in &manifest.entries {
-        // 路径纪律先于存在性:越界路径不进文件系统
+        // Path discipline precedes existence checks: out-of-bounds paths
+        // never reach the filesystem
         if let Err(er) = check_entry_path(&e.path, e.kind) {
             bail!("{er}");
         }
@@ -337,8 +355,9 @@ fn read_archive(path: &Path) -> anyhow::Result<(Manifest, BTreeMap<String, Vec<u
     Ok((manifest, files))
 }
 
-/// 导入即全量校验(文档 9 章):路径纪律、逐条 sha256、scenario /
-/// experiment 加载校验;坏条目逐条报完再失败,不静默跳过。
+/// Import is full validation (doc ch. 9): path discipline, per-entry sha256,
+/// scenario / experiment load validation; bad entries are all reported
+/// before failing, never silently skipped.
 fn validate_project(manifest: &Manifest, files: &BTreeMap<String, Vec<u8>>) -> anyhow::Result<()> {
     let mut errors: Vec<String> = Vec::new();
     for e in &manifest.entries {
@@ -380,7 +399,7 @@ fn validate_project(manifest: &Manifest, files: &BTreeMap<String, Vec<u8>>) -> a
     Ok(())
 }
 
-/// 只校验归档,不落盘(文档 10 章 `project check`)。
+/// Validate the archive only, writing nothing (doc ch. 10 `project check`).
 pub fn check(path: &Path) -> anyhow::Result<()> {
     let (manifest, files) = read_archive(path)?;
     validate_project(&manifest, &files)?;
@@ -392,7 +411,8 @@ pub fn check(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 校验后展开到目标目录(目标目录须不存在或为空,不覆盖既有文件)。
+/// Validate, then unpack into the target directory (the target must not
+/// exist or must be empty; existing files are never overwritten).
 pub fn unpack(path: &Path, out: &Path) -> anyhow::Result<()> {
     let (manifest, files) = read_archive(path)?;
     validate_project(&manifest, &files)?;
@@ -403,7 +423,8 @@ pub fn unpack(path: &Path, out: &Path) -> anyhow::Result<()> {
     }
     for (p, bytes) in &files {
         let dst = out.join(p);
-        // 路径已在 check_entry_path 拦截 ..,父目录必为约定目录
+        // Paths already had `..` intercepted by check_entry_path; the parent
+        // directory is necessarily a convention directory
         fs::create_dir_all(dst.parent().context("条目缺父目录")?)
             .with_context(|| format!("创建 {} 失败", dst.parent().unwrap().display()))?;
         fs::write(&dst, bytes).with_context(|| format!("写 {} 失败", dst.display()))?;

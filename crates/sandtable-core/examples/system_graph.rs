@@ -1,17 +1,23 @@
-//! 系统图生成器(文档 04 章数据源,方向项定义草案 §2 方案 A)。
+//! System graph generator (doc ch. 04 data source, direction-item draft §2
+//! option A).
 //!
-//! 从真实调度面探测:对每个注册系统逐事件真实调用 `subscribed`
-//! (`system_registry` 与 `run_impl` 共用同一系统构造,订阅矩阵与代码同源),
-//! 输出 SVG 到 `docs/assets/systems/`。图内英文(不依赖 CJK 字形,同
-//! formula_curves 纪律);产物确定性,可 diff。
+//! Probed from the real scheduling surface: for every registered system,
+//! `subscribed` is truly invoked event by event (`system_registry` and
+//! `run_impl` share the same system construction, so the subscription matrix
+//! shares a source with the code); SVG goes to `docs/assets/systems/`. Chart
+//! text is English (no dependence on CJK glyphs, same discipline as
+//! formula_curves); output is deterministic and diffable.
 //!
-//! 底部注记来自源码实况(核法:按 sim.rs 内 `impl System ... for <系统>` 分段
-//! 统计 `systems::` 调用):player_day 内调 behavior / churn / combat /
-//! progression,gacha_roll 内调 gacha 保底状态机,day_open / day_close 无
-//! 游戏模块调用。改系统归属后重跑本例子前先重核该分段。
+//! The bottom notes come from the source as it stands (verification method:
+//! segment sim.rs by `impl System ... for <system>` and count `systems::`
+//! calls per segment): player_day calls behavior / churn / combat /
+//! progression, gacha_roll calls the gacha pity state machine, and
+//! day_open / day_close make no game-module calls. After changing a system's
+//! attribution, re-verify that segmentation before rerunning this example.
 //!
-//! 运行(仓库根):`cargo run -p sandtable-core --example system_graph`
-//! 写盘只发生在本例子二进制,不进 lib / wasm 构建(04 章平台边界不变)。
+//! Run (repo root): `cargo run -p sandtable-core --example system_graph`
+//! Writing to disk happens only in this example binary, never in the lib /
+//! wasm builds (doc ch. 04 platform boundary unchanged).
 
 use std::fs;
 use std::path::PathBuf;
@@ -19,7 +25,7 @@ use std::path::PathBuf;
 use sandtable_core::config::SimConfig;
 use sandtable_core::sim::system_registry;
 
-/// SVG 调色(同 formula_curves,按系统序取色)。
+/// SVG palette (same as formula_curves: colors keyed by system order).
 const PALETTE: &[&str] = &["#4c78a8", "#f58518", "#54a24b", "#b279a2"];
 
 const EVENT_X: f32 = 70.0;
@@ -34,7 +40,8 @@ fn main() {
     let registry = system_registry(&SimConfig::default(), 0);
     assert!(!registry.is_empty(), "调度面为空:build_systems 返回空集?");
 
-    // 事件清单取注册输出的并集(过滤保序 = EventKind 声明序)
+    // Event list is the union of registration output (order-preserving
+    // filter = EventKind declaration order)
     let mut events: Vec<&str> = Vec::new();
     for (_, evs) in &registry {
         for e in evs {
@@ -75,12 +82,13 @@ fn main() {
         TOP - 14.0
     ));
 
-    // 事件框(左列)
+    // Event boxes (left column)
     for (i, ev) in events.iter().enumerate() {
         let y = TOP + i as f32 * ROW_PITCH;
         svg.push_str(&box_svg(EVENT_X, y, EVENT_W, "#6b7280", ev));
     }
-    // 系统框(右列,带注册序配色)+ 订阅边
+    // System boxes (right column, colored by registration order) +
+    // subscription edges
     for (j, (name, evs)) in registry.iter().enumerate() {
         let y = TOP + j as f32 * ROW_PITCH;
         let color = PALETTE[j % PALETTE.len()];
@@ -98,7 +106,7 @@ fn main() {
             ));
         }
     }
-    // 底部注记(源码实况,核法见文件头)
+    // Bottom notes (source as it stands; verification method at file head)
     let fy = TOP + rows * ROW_PITCH + 28.0;
     svg.push_str(&format!(
         "  <text x=\"{EVENT_X}\" y=\"{fy}\" font-size=\"12\" fill=\"#374151\">\
@@ -120,7 +128,7 @@ fn main() {
     }
 }
 
-/// 圆角矩形 + 居中标签。
+/// Rounded rectangle + centered label.
 fn box_svg(x: f32, y: f32, w: f32, stroke: &str, label: &str) -> String {
     let cx = x + w / 2.0;
     let cy = y + BOX_H / 2.0 + 5.0;

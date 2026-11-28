@@ -1,11 +1,13 @@
-//! 寻优定义面(文档 12 章):Direction / Objective / OptimMode / OptimSpec + spec 自身校验(路径合法性、范围、预算账、模式与目标形状)。
+//! Optimization definitions surface (doc ch. 12): Direction / Objective /
+//! OptimMode / OptimSpec plus the spec's own validation (path legality, ranges,
+//! budget accounting, mode/objective shape).
 
 use crate::experiment::MetricKey;
 use crate::sweep::{ParamRange, SweepMode, SweepSpec, Target, TargetKind, MAX_CANDIDATES};
 use crate::Error;
 use serde::{Deserialize, Serialize};
 
-/// 排序方向([`Objective::direction`])。
+/// Sort direction ([`Objective::direction`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Direction {
@@ -23,7 +25,8 @@ impl Direction {
     }
 }
 
-/// 可行点内的排序目标(可省;省略则任一可行点即达标,同适应度先到先得)。
+/// Ranking objective within feasible points (optional; when omitted any
+/// feasible point passes, ties at equal fitness go first-come-first-served).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Objective {
     pub metric: MetricKey,
@@ -31,8 +34,9 @@ pub struct Objective {
     pub direction: Direction,
 }
 
-/// 寻优模式。evolutionary = 字典序适应度;pareto = 约束感知非支配排序
-/// (2026-10-10 裁定,docs 12 非目标节)。
+/// Optimization mode. evolutionary = lexicographic fitness; pareto =
+/// constraint-aware non-dominated sorting
+/// (ruled 2026-10-10, doc ch. 12 non-objective section).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OptimMode {
@@ -41,34 +45,41 @@ pub enum OptimMode {
     Pareto,
 }
 
-/// 寻优实验定义(Experiment 文件的 optimize 节;YAML 面在 scenario 加载)。
-/// Serialize 供 opt.json 落盘回读。
+/// Optimization experiment definition (the `optimize` section of an
+/// Experiment file; YAML surface loaded in scenario).
+/// Serialize enables writing opt.json and reading it back.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OptimSpec {
     pub mode: OptimMode,
     pub parameters: Vec<ParamRange>,
-    /// hard 约束定义可行域(soft 目标不参与寻优——加权排序是推荐层语义)
+    /// Hard constraints define the feasible region (soft objectives do not
+    /// participate in optimization — weighted ranking is a recommendation-layer
+    /// semantic)
     pub targets: Vec<Target>,
-    /// Monte Carlo 复跑数(每候选 R 次,同扫描语义)
+    /// Monte Carlo repeat count (R runs per candidate, same semantics as
+    /// sweeps)
     pub replicates: u32,
-    /// 种群大小
+    /// Population size
     pub population: u32,
-    /// 迭代代数
+    /// Number of generations
     pub generations: u32,
-    /// 精英保留数(每代原样进入下一代,不重评)
+    /// Elite retention count (carried unchanged into the next generation,
+    /// not re-evaluated)
     pub elite: u32,
-    /// 每维变异概率
+    /// Per-dimension mutation probability
     pub mutation_rate: f64,
-    /// 变异幅度(相对各维 [min, max] 宽度)
+    /// Mutation magnitude (relative to each dimension's [min, max] width)
     pub mutation_scale: f64,
     pub objective: Option<Objective>,
-    /// Pareto 多目标(mode = pareto;≥2 个;与 objective 互斥)
+    /// Pareto multiple objectives (mode = pareto; ≥2; mutually exclusive with
+    /// objective)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub objectives: Vec<Objective>,
 }
 
 impl OptimSpec {
-    /// 校验寻优定义本身(路径合法性、范围、预算账、模式与目标形状)。
+    /// Validate the optimization definition itself (path legality, ranges,
+    /// budget accounting, mode/objective shape).
     pub fn validate(&self) -> Result<(), Error> {
         if self.replicates < 2 {
             return Err(Error::Config(
@@ -120,7 +131,8 @@ impl OptimSpec {
                     "optimize.parameters: {p:?} 不在参数注册表{hint}"
                 )));
             }
-            // step 不参与寻优(同 Random / LHS,只作范围元数据保留)
+            // step takes no part in optimization (same as Random / LHS;
+            // kept only as range metadata)
             if !(p.min.is_finite() && p.max.is_finite()) || p.min > p.max {
                 return Err(Error::Config(format!(
                     "{}: 寻优范围 [min, max] 非法",
@@ -166,12 +178,17 @@ impl OptimSpec {
                 "optimize.mutation_scale 必须在 (0, 1](相对维宽的比例)".into(),
             ));
         }
-        // 成本账(文档 12 章):初始种群 + 每代子代,精英不重评。候选数
-        // 本身 ≤ MAX_CANDIDATES;ST-AUD-17 / I-017 补 ×replicates 的**总仿真
-        // 工作量**账(原实现只按候选数封顶,未乘 R——wasm 做了、core 没做)。
-        // 核心上界为两条既有上限的复合(候选 ≤ MAX_CANDIDATES ∧ R ≤
-        // MAX_SWEEP_REPLICATES → 总仿真 ≤ 复合值),恒可达的保守兜底;
-        // 有效收紧由各壳层以 [`crate::sweep::sim_work`] 按自身预算常量判定。
+        // Cost accounting (doc ch. 12): initial population + per-generation
+        // offspring, elites not re-evaluated. The candidate count
+        // itself ≤ MAX_CANDIDATES; ST-AUD-17 / I-017 add the **total
+        // simulation work** account ×replicates (the original implementation
+        // only capped the candidate count without multiplying by R — wasm did,
+        // core did not).
+        // The core cap is the composition of the two existing caps (candidates
+        // ≤ MAX_CANDIDATES ∧ R ≤ MAX_SWEEP_REPLICATES → total simulations ≤
+        // the composite), a conservative always-reachable bound;
+        // effective tightening is judged per shell via
+        // [`crate::sweep::sim_work`] against its own budget constant.
         let total_candidates = self.population as usize * (self.generations as usize + 1);
         if total_candidates > MAX_CANDIDATES {
             return Err(Error::Config(format!(
@@ -189,7 +206,8 @@ impl OptimSpec {
         Ok(())
     }
 
-    /// 评估用的扫描 spec(run_candidate 的复用面):参数与约束原样搬运。
+    /// Sweep spec for evaluation (the reuse surface of run_candidate):
+    /// parameters and constraints carried over verbatim.
     pub(super) fn eval_spec(&self) -> SweepSpec {
         SweepSpec {
             mode: SweepMode::Grid,

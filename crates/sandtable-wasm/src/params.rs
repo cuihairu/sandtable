@@ -1,36 +1,44 @@
-//! 参数读写域(web 绑定):注册表 / 数值读取 / 数值应用(native/wasm 入口成对)。
+//! Parameter read/write domain (web bindings): registry / numeric read /
+//! numeric apply (native/wasm entry pairs).
 
 use wasm_bindgen::prelude::*;
 
-// 显式 use 优先于 prelude 的 glob(wasm-bindgen 会导出 core 别名,须显式声明遮蔽回核心 crate)
+// Explicit use wins over the prelude glob (wasm-bindgen exports a core alias; declare it explicitly to shadow back to the core crate)
 use sandtable_core as core;
 use serde_json::json;
 
 use crate::validate::load;
 
-/// 参数定义注册表(native 纯函数):静态全量 `core::registry::all()`,
-/// 每项恰为 {path, kind, default, desc}(WB-03.04)。注册表不含配置读取,
-/// 无入参、不会失败;desc 是注册表里的 zh 原文,译名在前端显示层。
+/// Parameter definition registry (native pure function): the full static
+/// `core::registry::all()`, each item exactly {path, kind, default, desc}
+/// (WB-03.04). The registry does no config reading, takes no input and
+/// cannot fail; desc is the zh source text from the registry — translated
+/// names live in the frontend display layer.
 pub fn param_registry_native() -> serde_json::Value {
     json!(core::registry::all().cloned().collect::<Vec<_>>())
 }
 
-/// 参数定义注册表(wasm 入口):JSON 字符串,形状同 [`param_registry_native`]。
+/// Parameter definition registry (wasm entry): JSON string, same shape as [`param_registry_native`].
 #[wasm_bindgen]
 pub fn param_registry() -> JsValue {
     JsValue::from_str(&param_registry_native().to_string())
 }
 
-/// 当前配置数值读取(native 纯函数):load+validate 后逐数值注册路径
-/// `registry::read_numeric`,返回 `{path: 当前生效值}`(WB-03.05)。
+/// Current-config numeric read (native pure function): after load+validate,
+/// walks every numeric registry path via `registry::read_numeric`, returning
+/// `{path: effective value}` (WB-03.05).
 ///
-/// - 数值槽 = u32/u64/i64/f64/mix;非数值槽(dur/expr/table)**缺键 ≠ 0**,
-///   其有效形态就是配置文本本身(WB-03.07 回写契约);
-/// - loot/gacha 未配置时返回的是内核真实生效缺省(read_numeric 的
-///   unwrap_or),不是前端拿注册表 default 补值;
-/// - u64 槽位(seed/pity_*)走无损通道(WB-03.08):≤ 2^53−1 返回 JSON
-///   数字;超出 JS 安全整数的值以**十进制字符串**无损表达,
-///   不经 f64 静默舍入(apply 侧对越界值明确拒绝,见 apply_numeric)。
+/// - Numeric slots = u32/u64/i64/f64/mix; non-numeric slots (dur/expr/table)
+///   are **missing ≠ 0** — their effective form is the config text itself
+///   (WB-03.07 write-back contract);
+/// - with loot/gacha unconfigured, the value returned is the kernel's real
+///   effective default (read_numeric's unwrap_or), not the frontend patching
+///   in the registry default;
+/// - u64 slots (seed/pity_*) take the lossless channel (WB-03.08): values
+///   ≤ 2^53−1 return as JSON numbers; values beyond the JS safe-integer
+///   range are expressed **losslessly as decimal strings**, never silently
+///   rounded through f64 (the apply side rejects out-of-range values
+///   explicitly; see apply_numeric).
 pub fn param_values_native(yaml: &str) -> Result<serde_json::Value, String> {
     const MAX_SAFE: u64 = 9_007_199_254_740_991;
     let cfg = load(yaml)?;
@@ -52,7 +60,7 @@ pub fn param_values_native(yaml: &str) -> Result<serde_json::Value, String> {
     Ok(serde_json::Value::Object(out))
 }
 
-/// 当前配置数值读取(wasm 入口):JSON 字符串,形状同 [`param_values_native`]。
+/// Current-config numeric read (wasm entry): JSON string, same shape as [`param_values_native`].
 #[wasm_bindgen]
 pub fn param_values(yaml: &str) -> Result<JsValue, JsValue> {
     let v = param_values_native(yaml).map_err(|e| JsValue::from_str(&e))?;
@@ -61,16 +69,20 @@ pub fn param_values(yaml: &str) -> Result<JsValue, JsValue> {
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
 
-/// 数值参数应用(native 纯函数):按内核寻址 `registry::apply_numeric`
-/// 应用单条数值编辑,应用后**重验**(显式性契约:如对未配置 loot 的配置
-/// 应用 rate_mult 会经 get_or_insert 物化半配置 loot,on_victory 空必须
-/// 在编辑期报错而不是等到运行),通过后返回应用后 config_hash 与回读值
-/// (apply/read 镜像证明)(WB-03.06)。
+/// Numeric parameter apply (native pure function): applies a single numeric
+/// edit via kernel addressing `registry::apply_numeric`, then **revalidates**
+/// (explicitness contract: e.g. applying rate_mult to a config with loot
+/// unconfigured materializes a half-configured loot via get_or_insert; the
+/// empty on_victory must error at edit time, not at run time). On success,
+/// returns the post-apply config_hash and the read-back value
+/// (apply/read mirror proof) (WB-03.06).
 ///
-/// 错误全部 `配置错误: ` 前缀(与 validate_config 同通道,前端
-/// classifyWasmError 直接分类):未知路径带相近路径建议、非数值槽
-/// (时长/公式/结构表)、非法类型与范围(u32/u64 为负等)。u64/seed 经
-/// f64 通道,超过 JS 安全整数的精度边界归 WB-03.08。
+/// All errors carry the config-error prefix (same channel as
+/// validate_config; the frontend's classifyWasmError classifies directly):
+/// unknown paths with near-miss suggestions, non-numeric slots
+/// (duration/formula/structure tables), invalid types and ranges (negative
+/// u32/u64 etc.). u64/seed go through the f64 channel; precision bounds
+/// beyond the JS safe integer belong to WB-03.08.
 pub fn param_apply_native(yaml: &str, path: &str, value: f64) -> Result<serde_json::Value, String> {
     let mut cfg = load(yaml)?;
     core::registry::apply_numeric(&mut cfg, path, value).map_err(|e| format!("配置错误: {e}"))?;
@@ -83,7 +95,7 @@ pub fn param_apply_native(yaml: &str, path: &str, value: f64) -> Result<serde_js
     }))
 }
 
-/// 数值参数应用(wasm 入口):JSON 字符串,形状同 [`param_apply_native`]。
+/// Numeric parameter apply (wasm entry): JSON string, same shape as [`param_apply_native`].
 #[wasm_bindgen]
 pub fn param_apply(yaml: &str, path: &str, value: f64) -> Result<JsValue, JsValue> {
     let v = param_apply_native(yaml, path, value).map_err(|e| JsValue::from_str(&e))?;

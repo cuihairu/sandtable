@@ -1,5 +1,6 @@
-//! 实验文件的 YAML 面(文档 10/12 章):sweep / optimize 节结构 +
-//! into_spec 翻译为 [`crate::sweep::SweepSpec`] / [`crate::optimize::OptimSpec`]。
+//! YAML surface of experiment files (doc ch. 10/12): the sweep / optimize
+//! section structures plus into_spec translation into
+//! [`crate::sweep::SweepSpec`] / [`crate::optimize::OptimSpec`].
 
 use std::collections::BTreeMap;
 
@@ -9,8 +10,9 @@ use crate::optimize::{Direction, Objective, OptimMode, OptimSpec};
 use crate::sweep::{ParamRange, SweepMode, SweepSpec, Target, TargetKind};
 use crate::Error;
 
-/// 扫描参数范围(sweep/optimize.parameters 的值;文档 12 章的 map 形式:
-/// 路径作键)。step 只服务网格扫描,寻优可省略;grid 模式校验拦截缺省 0.0。
+/// Sweep parameter range (the value of sweep/optimize.parameters; doc
+/// ch. 12 map form: path as key). step serves grid sweeps only and can be
+/// omitted for optimization; grid-mode validation rejects the default 0.0.
 #[derive(Debug, Deserialize)]
 struct RangeSpec {
     min: f64,
@@ -19,8 +21,8 @@ struct RangeSpec {
     step: f64,
 }
 
-/// 约束目标(sweep.targets 的项;metric 用 [`crate::experiment::MetricKey`]
-/// 的名字,kind 缺省 hard)。
+/// Constraint target (an item of sweep.targets; metric uses the name of a
+/// [`crate::experiment::MetricKey`], kind defaults to hard).
 #[derive(Debug, Deserialize)]
 struct TargetYaml {
     metric: String,
@@ -30,14 +32,15 @@ struct TargetYaml {
     kind: TargetKind,
 }
 
-/// Experiment 文件的 sweep 节(文档 10/12 章)。parameters 用 map 形式,
-/// 键即注册表路径;这里的形状是 YAML 面,经 [`load_experiment_str`]
-/// 翻译为 [`SweepSpec`] 后交给扫描引擎。
+/// The sweep section of an experiment file (doc ch. 10/12). parameters
+/// uses the map form, with keys being registry paths; this shape is the
+/// YAML surface, translated by [`load_experiment_str`] into [`SweepSpec`]
+/// before being handed to the sweep engine.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub(super) struct SweepSection {
     mode: SweepMode,
-    /// 复跑数缺省 5(文档 11 章:R 默认 5–10)
+    /// Replicate count defaults to 5 (doc ch. 11: R defaults to 5–10)
     replicates: u32,
     samples: u32,
     parameters: BTreeMap<String, RangeSpec>,
@@ -97,8 +100,9 @@ impl SweepSection {
     }
 }
 
-/// Experiment 文件的 optimize 节(文档 12 章自动寻优)。parameters 用 map
-/// 形式同 sweep;elite / mutation_* 有缺省值。
+/// The optimize section of an experiment file (doc ch. 12 automatic
+/// optimization). parameters uses the same map form as sweep; elite /
+/// mutation_* have default values.
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub(super) struct OptimSection {
@@ -112,7 +116,8 @@ pub(super) struct OptimSection {
     parameters: BTreeMap<String, RangeSpec>,
     targets: Vec<TargetYaml>,
     objective: Option<ObjectiveYaml>,
-    /// pareto 多目标(mode: pareto;与 objective 互斥,spec.validate 拦)
+    /// Pareto multi-objective (mode: pareto; mutually exclusive with
+    /// objective, rejected by spec.validate)
     objectives: Vec<ObjectiveYaml>,
 }
 
@@ -134,7 +139,8 @@ impl Default for OptimSection {
     }
 }
 
-/// 排序目标(optimize.objective 的项;direction 缺省 maximize)。
+/// Ranking objective (an item of optimize.objective; direction defaults
+/// to maximize).
 #[derive(Debug, Deserialize)]
 struct ObjectiveYaml {
     metric: String,

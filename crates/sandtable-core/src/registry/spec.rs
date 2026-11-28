@@ -1,7 +1,9 @@
-//! 静态参数注册表:路径 → 类型 / 默认值 / 说明的静态表(SCENARIO + MODEL 两节),
-//! 以及运行期零字符串查找的 all / lookup。
-/// 参数类型(注册表面)。serde 小写串(#[serde(rename_all)]),wasm / Tauri
-/// 桥接与 TS ParamKind 字面量同形(WB-03.04)。
+//! Static parameter registry: a static table of path → type / default /
+//! description (the SCENARIO + MODEL sections), plus all / lookup for
+//! zero-string runtime lookup.
+/// Parameter types (registry surface). serde lowercase strings
+/// (#[serde(rename_all)]), matching the wasm / Tauri bridge and the TS
+/// ParamKind literals (WB-03.04).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ParamKind {
@@ -9,19 +11,22 @@ pub enum ParamKind {
     U64,
     I64,
     F64,
-    /// 天数时长,写作 "30d"
+    /// Duration in days, written as "30d"
     Dur,
-    /// population_mix 的分群权重(casual / core / whale)
+    /// Cohort weights of population_mix (casual / core / whale)
     Mix,
-    /// 公式表达式(编译与白名单校验交给 [`crate::formula`])
+    /// Formula expression (compilation and whitelist validation delegated
+    /// to [`crate::formula`])
     Expr,
-    /// 结构参数(如逐层数组):注册在案供校验与提示,不进数值通道
+    /// Structural parameter (e.g. the tier array): registered for
+    /// validation and hints only, not routed through the numeric channel
     Table,
 }
 
-/// 单个参数的注册项。Serialize 直出桥接面(WB-03.04):恰四字段
-/// path/kind/default/desc,内核没有的可选元信息一概不出场(缺失保持
-/// 缺席,由消费方按空值处理),不造默认元信息。
+/// Registry entry of a single parameter. Serialization emits the bridge
+/// surface directly (WB-03.04): exactly four fields path/kind/default/desc;
+/// optional metadata the kernel lacks never appears (missing stays absent
+/// and the consumer treats it as empty) — no fabricated default metadata.
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub struct ParamSpec {
     pub path: &'static str,
@@ -313,7 +318,7 @@ const fn spec(
     }
 }
 
-/// 全部注册项(scenario 节 + model 节)。
+/// All registry entries (scenario section + model section).
 pub fn all() -> impl Iterator<Item = &'static ParamSpec> {
     SCENARIO.iter().chain(MODEL.iter())
 }

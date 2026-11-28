@@ -1,5 +1,6 @@
-//! `sandtable recommend` 端到端(文档 14/15 章):sweep 产物 → 敏感性矩阵
-//! + 单轴推荐区间;配置错误退出码 2。
+//! `sandtable recommend` end-to-end (doc ch. 14/15): sweep artifacts →
+//! sensitivity matrix + single-axis recommended interval; config errors
+//! exit with code 2.
 
 use std::fs;
 use std::process::Command;
@@ -70,11 +71,11 @@ fn recommend_single_axis_matrix() {
         String::from_utf8_lossy(&out.stderr)
     );
     let text = String::from_utf8_lossy(&out.stdout);
-    // 敏感性矩阵:轴 × 指标逐条,弹性带区间
+    // Sensitivity matrix: one entry per axis × metric, elasticity with interval
     assert!(text.contains("敏感性矩阵"), "{text}");
     assert!(text.contains("win_rate"), "{text}");
     assert!(text.contains("E ="), "{text}");
-    // 推荐块按文档 15 章形态
+    // Recommendation block follows the doc ch. 15 shape
     assert!(
         text.contains("Current:") && text.contains("model.warrior.attack"),
         "{text}"

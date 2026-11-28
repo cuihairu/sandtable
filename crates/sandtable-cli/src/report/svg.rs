@@ -1,8 +1,10 @@
-//! 报告图表面:手写内联 SVG(柱图 + 折线图,离线无 JS)。
+//! Report chart surface: hand-written inline SVG (bar chart + line chart,
+//! offline, no JS).
 
 use super::html::{esc, f};
 
-/// 分群条形图(竖条):类目轴 + 零基线,值标注条顶。与折线图共用画幅常量。
+/// Cohort bar chart (vertical bars): category axis + zero baseline, values
+/// labeled at the bar tops. Shares canvas constants with the line chart.
 pub(crate) fn svg_bars(
     title: &str,
     cats: &[&str],
@@ -67,7 +69,8 @@ pub(crate) fn svg_bars(
 }
 
 pub(crate) struct Series<'a> {
-    /// 图例文字;None = 不进图例(单序列图的标题已表意)
+    /// Legend text; None = not in the legend (a single-series chart's title
+    /// already conveys it)
     pub(crate) label: Option<&'a str>,
     pub(crate) ys: &'a [f64],
     pub(crate) color: &'a str,
@@ -77,11 +80,12 @@ pub(crate) struct Chart<'a> {
     pub(crate) title: &'a str,
     pub(crate) x_label: &'a str,
     pub(crate) xs: &'a [f64],
-    /// 多序列共用 x 轴与 y 量纲;CI 须挂在首序列上
+    /// Multiple series share the x axis and y units; the CI must hang off
+    /// the first series
     pub(crate) series: Vec<Series<'a>>,
-    /// 每点 CI 须 (lo, hi);None = 无须
+    /// Per-point CI as (lo, hi); None = no CI
     pub(crate) ci: Option<&'a [(f64, f64)]>,
-    /// 基线(虚线)与可行区间带,随 x 轴量纲
+    /// Baseline (dashed line) and feasible interval band, in x-axis units
     pub(crate) mark: Option<(f64, Option<(f64, f64)>)>,
 }
 
@@ -117,7 +121,8 @@ pub(crate) fn svg_chart(c: &Chart) -> String {
         }
     }
     if let Some((b, band)) = c.mark {
-        // 基线与区间带是 x 轴(参数)量纲,纳入范围免裁剪
+        // The baseline and band are in x-axis (parameter) units; include
+        // them in the range so they are not clipped
         x0 = x0.min(b);
         x1 = x1.max(b);
         if let Some((a, d)) = band {
@@ -203,7 +208,8 @@ pub(crate) fn svg_chart(c: &Chart) -> String {
             ));
         }
     }
-    // 多序列图例:左上竖排,色块 + 文字
+    // Multi-series legend: vertical stack at the top left, color swatch +
+    // text
     let labeled: Vec<&Series> = c.series.iter().filter(|s| s.label.is_some()).collect();
     if labeled.len() > 1 {
         for (i, s) in labeled.iter().enumerate() {
@@ -221,7 +227,7 @@ pub(crate) fn svg_chart(c: &Chart) -> String {
             ));
         }
     }
-    // 框线与刻度文字
+    // Frame lines and tick labels
     g.push_str(&format!(
         "<line x1=\"{pl}\" y1=\"{yb}\" x2=\"{pr}\" y2=\"{yb}\" stroke=\"#d8dee4\" stroke-width=\"1\"/>",
         pl = PL,

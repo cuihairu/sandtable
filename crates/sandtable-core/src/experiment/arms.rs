@@ -1,21 +1,27 @@
-//! A/B 双臂 CRN 成对比较入口:双臂配置 + 双臂已跑结果进内核,结论由
-//! [`compare`] 直出;成对前提全部显式失败不静默降级。
+//! Entry point of A/B two-arm CRN paired comparison: both arms' configs +
+//! both arms' finished results enter the kernel, and the verdict comes
+//! straight from [`compare`]; pairing premises all fail explicitly, never
+//! silently degrade.
 use super::metric::MetricKey;
 use super::stats::{compare, Comparison};
 
-/// A/B 双臂 CRN 成对比较入口(WB-03.10):双臂配置 + 双臂**已跑**结果数组
-/// 进内核,结论由 [`compare`] 直出——桥接层(wasm / 桌面)只做 YAML →
-/// SimConfig 与 results JSON → RunMetrics 反序列化,统计判定全部在内核,
-/// 前端不另算。
+/// Entry point of the A/B two-arm CRN paired comparison (WB-03.10): both
+/// arms' configs + both arms' **finished** result arrays enter the kernel,
+/// and the verdict comes straight from [`compare`] — the bridge layers
+/// (wasm / desktop) only do YAML → SimConfig and results JSON → RunMetrics
+/// deserialization; all statistical verdicts live in the kernel and the
+/// front-end computes none of its own.
 ///
-/// 成对前提全部在这里显式失败,不静默降级:
-/// - 双臂 base_seed 必须一致(CRN 按 replicate 序号配对,种子错位则
-///   成对差值无意义);
-/// - 指标在任一臂不可用(天数不足 / gacha / loot 未配置,
-///   [`MetricKey::unavailable_reason`])直接报错,不做单臂跳过;
-/// - 双臂 replicate 数等长非零;
-/// - 某 replicate 的 [`MetricKey::extract`] 为 None(该臂此指标不产数)
-///   报错,不 0 填充(WB-03.02 空值语义)。
+/// Pairing premises all fail explicitly here, never silently degrade:
+/// - both arms' base_seed must match (CRN pairs by replicate index; with
+///   seeds misaligned the paired differences are meaningless);
+/// - a metric unavailable in either arm (insufficient days / gacha / loot
+///   unconfigured, [`MetricKey::unavailable_reason`]) errors out directly,
+///   no single-arm skipping;
+/// - both arms' replicate counts are equal and non-zero;
+/// - if some replicate's [`MetricKey::extract`] is None (this metric does
+///   not produce a value on that arm) it errors out, never filled with 0
+///   (WB-03.02 missing-value semantics).
 pub fn compare_arms(
     cfg_a: &crate::config::SimConfig,
     cfg_b: &crate::config::SimConfig,

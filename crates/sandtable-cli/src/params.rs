@@ -1,9 +1,14 @@
-//! 参数表导入导出(文档 9/10 章):扁平 CSV(path,value)↔ 注册表数值参数。
+//! Parameter table import/export (doc ch. 9/10): flat CSV (path,value) ↔
+//! registry numeric parameters.
 //!
-//! 纪律:
-//! - 只覆盖注册表数值参数(整数 / 浮点 / 分群权重);公式槽与时长不经参数表;
-//! - 导入逐行 apply + 校验,未知路径给建议、数值非法 / 越界 / 重复逐行标注,
-//!   不静默跳过——坏行全部报完再失败,策划一轮改完。
+//! Discipline:
+//! - Only registry numeric parameters are covered (integers / floats / cohort
+//!   weights); formula slots and durations do not go through the parameter
+//!   table;
+//! - Import applies and validates row by row: unknown paths get suggestions,
+//!   invalid / out-of-range / duplicate values are flagged per row, never
+//!   silently skipped — all bad rows are reported before failing, so the
+//!   designer fixes everything in one pass.
 
 use std::collections::BTreeSet;
 
@@ -12,10 +17,12 @@ use core::config::SimConfig;
 use sandtable_core as core;
 use serde_json::{json, Map, Value};
 
-/// 数值参数行:(注册表路径, 当前值),按注册表顺序。
+/// Numeric parameter rows: (registry path, current value), in registry
+/// order.
 ///
-/// `model.loot.*` 在 loot 未配置时不导出:apply 会凭空落一个缺
-/// on_victory/rewards 的 loot 节,加载即拒(merged_yaml 同口径把关)。
+/// `model.loot.*` is not exported when loot is unconfigured: apply would
+/// conjure a loot section missing on_victory/rewards, which is rejected at
+/// load (same guard as merged_yaml).
 pub fn rows(cfg: &SimConfig) -> Vec<(&'static str, f64)> {
     core::registry::all()
         .filter(|s| !(s.path.starts_with("model.loot.") && cfg.loot.is_none()))
@@ -27,7 +34,8 @@ pub fn rows(cfg: &SimConfig) -> Vec<(&'static str, f64)> {
         .collect()
 }
 
-/// 数值展示:整数值不带小数点,列宽稳定、Excel 友好。
+/// Numeric display: integer values without a decimal point — stable column
+/// width, Excel-friendly.
 fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 9e15 {
         format!("{}", v as i64)
@@ -36,7 +44,7 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-/// 导出模板:`path,value` 表头 + 全量数值参数行。
+/// Export template: `path,value` header + all numeric parameter rows.
 pub fn export_csv(cfg: &SimConfig) -> String {
     let mut out = String::from("path,value\n");
     for (path, v) in rows(cfg) {
@@ -45,13 +53,14 @@ pub fn export_csv(cfg: &SimConfig) -> String {
     out
 }
 
-/// 导入结果:覆写后的配置与成功行数。
+/// Import result: the overridden config and the count of applied rows.
 pub struct Imported {
     pub applied: usize,
     pub config: SimConfig,
 }
 
-/// 导入参数表:逐行 apply 到基线配置;坏行全部收集完再失败。
+/// Import a parameter table: apply row by row onto the baseline config;
+/// all bad rows are collected before failing.
 pub fn import_csv(csv: &str, mut cfg: SimConfig) -> anyhow::Result<Imported> {
     let mut lines = csv.lines();
     let header = lines.next().unwrap_or("");
@@ -84,7 +93,8 @@ pub fn import_csv(csv: &str, mut cfg: SimConfig) -> anyhow::Result<Imported> {
             continue;
         };
         if let Err(e) = core::registry::apply_numeric(&mut cfg, path, v) {
-            // 未知路径的编辑距离建议由 apply_numeric 一并给出
+            // Edit-distance suggestions for unknown paths come from
+            // apply_numeric itself
             errors.push(format!("第 {lineno} 行:{e}"));
             continue;
         }
@@ -100,8 +110,9 @@ pub fn import_csv(csv: &str, mut cfg: SimConfig) -> anyhow::Result<Imported> {
     })
 }
 
-/// 合并结果落盘为场景 YAML:scenario 节(population / duration / seed /
-/// population_mix)+ model 节全量数值参数。公式槽按默认(见 docs 10)。
+/// Persist the merged result as scenario YAML: the scenario section
+/// (population / duration / seed / population_mix) + the model section's
+/// full numeric parameters. Formula slots keep defaults (see docs 10).
 pub fn merged_yaml(cfg: &SimConfig) -> String {
     let mut scenario = Map::new();
     scenario.insert("population".into(), json!(cfg.players));
@@ -120,12 +131,15 @@ pub fn merged_yaml(cfg: &SimConfig) -> String {
         if !s.path.starts_with("model.") {
             continue;
         }
-        // 练级产出面未配置时不落节(read_numeric 对缺省回 0,写出会无中生有)
+        // Do not emit the training section when unconfigured (read_numeric
+        // returns 0 for the default; writing it out would conjure data)
         if s.path.starts_with("model.training.") && cfg.training.is_none() {
             continue;
         }
-        // 掉落面同理(rate_mult 缺省回 1.0):loot 未配置时落 rate_mult 会
-        // 无中生有缺 on_victory/rewards 的 loot 节,加载即拒(training 先例)
+        // Same for the loot surface (rate_mult defaults to 1.0): writing
+        // rate_mult while loot is unconfigured would conjure a loot section
+        // missing on_victory/rewards, rejected at load (the training
+        // precedent)
         if s.path.starts_with("model.loot.") && cfg.loot.is_none() {
             continue;
         }
@@ -135,14 +149,18 @@ pub fn merged_yaml(cfg: &SimConfig) -> String {
         let segs: Vec<&'static str> = s.path["model.".len()..].split('.').collect();
         insert_path(&mut model, &segs, num_value(v));
     }
-    // 非数值枚举槽不经数值通道,但 damage_model 是 ratio_k 的生效口径开关:
-    // 丢掉会让 ratio 基线的合并产物被口径守卫拒载,与「可直接 simulate」矛盾
+    // Non-numeric enum slots do not go through the numeric channel, but
+    // damage_model is the switch that activates ratio_k's contract: dropping
+    // it would make the merged product of a ratio baseline be refused by the
+    // contract guard, contradicting "directly simulatable"
     if let Some(m) = cfg.combat.damage_model {
         insert_path(&mut model, &["combat", "damage_model"], json!(m));
     }
-    // 掉落结算节同理:on_victory/tables/rewards 是结构面,丢掉会静默改掉
-    // 基线语义(合并产物仿真时不再掉落)。整节随基线写出(rate_mult 与
-    // 数值通道同值,覆盖无害)
+    // Same for the loot settlement section: on_victory/tables/rewards are
+    // structural; dropping them would silently change baseline semantics
+    // (the merged product's simulation would stop dropping loot). The whole
+    // section is written out with the baseline (rate_mult shares the value
+    // of the numeric channel, so overwriting is harmless)
     if let Some(l) = &cfg.loot {
         let node = serde_json::to_value(l).expect("LootConfig 序列化不失败");
         insert_path(&mut model, &["loot"], node);
@@ -162,7 +180,8 @@ fn num_value(v: f64) -> Value {
     }
 }
 
-/// 按路径段嵌套插入:["warrior","attack"] → {warrior: {attack: v}}。
+/// Insert nested by path segments: ["warrior","attack"] → {warrior:
+/// {attack: v}}.
 fn insert_path(map: &mut Map<String, Value>, segs: &[&'static str], v: Value) {
     let Some((first, rest)) = segs.split_first() else {
         return;

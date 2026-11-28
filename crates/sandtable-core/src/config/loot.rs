@@ -1,4 +1,5 @@
-//! 掉落配置域(文档 24 章 R1):加权表 + 结算数额,加载期双向对账。
+//! Loot config domain (doc ch. 24 R1): weighted tables + payout amounts,
+//! two-way reconciliation at load time.
 
 use std::collections::BTreeMap;
 
@@ -6,19 +7,22 @@ use serde::{Deserialize, Serialize};
 
 use super::SimConfig;
 
-/// 掉落加权表(文档 24 章 R1):项名 → 权重。
+/// Loot weighted table (doc ch. 24 R1): item name → weight.
 ///
-/// 权重是形状参数:加载期编译为 CDF 前缀和(`crate::rng::WeightedTable`),
-/// 不进数值通道(同 [`DungeonConfig::tier_table`] 先例,改形态走 YAML 编辑)。
-/// 表名与项名走 `BTreeMap`——键序确定,config_hash 稳定。
+/// Weights are shape parameters: compiled at load time into a CDF prefix
+/// sum (`crate::rng::WeightedTable`), not fed into the numeric channel
+/// (same precedent as [`DungeonConfig::tier_table`]; shape changes go
+/// through YAML edits). Table and item names use `BTreeMap` — key order is
+/// deterministic, config_hash stays stable.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LootTableConfig {
     pub weights: BTreeMap<String, f64>,
 }
 
-/// 掉落条目结算数额(docs/loot-settlement-design.md):条目名 → 产出的
-/// 金币 / 经验,数额乘 `rate_mult` 后取整发放。结构性参数(tier_table 先例),
-/// 不进数值通道。
+/// Loot item payout amounts (docs/loot-settlement-design.md): item name →
+/// gold / xp produced, floored to integers after multiplying by
+/// `rate_mult`. Structural parameter (tier_table precedent), not fed into
+/// the numeric channel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LootReward {
     #[serde(default)]
@@ -27,18 +31,22 @@ pub struct LootReward {
     pub xp: i64,
 }
 
-/// 掉落配置面(文档 24 章 R1;结算语义见 docs/loot-settlement-design.md)。
+/// Loot config surface (doc ch. 24 R1; settlement semantics in
+/// docs/loot-settlement-design.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LootConfig {
-    /// 全局掉率倍率:**乘到掉落产出的量**(金币 / 经验数额),不改变表形状,
-    /// 故分布检验不涉及它;数值槽,可 sweep
+    /// Global drop-rate multiplier: **multiplies the amount of loot output**
+    /// (gold / xp amounts), never changes table shape, so distribution
+    /// tests do not involve it; numeric slot, sweepable
     pub rate_mult: f64,
-    /// 每次战斗胜利抽取的表名(必须指向 `tables` 中的既有表)
+    /// Name of the table drawn on each battle victory (must point at an
+    /// existing table in `tables`)
     pub on_victory: String,
-    /// 表名 → 权重表
+    /// Table name → weighted table
     pub tables: BTreeMap<String, LootTableConfig>,
-    /// 条目名 → 结算数额;每张表的每个权重条目都必须有定义,且无死条目
+    /// Item name → payout amounts; every weight entry of every table must
+    /// have a definition, and dead entries are rejected
     pub rewards: BTreeMap<String, LootReward>,
 }
 
@@ -54,15 +62,21 @@ impl Default for LootConfig {
 }
 
 impl LootConfig {
-    /// 是否存在**可抽取**的金币型掉落奖励。`loot_gold_per_player` 只测
-    /// 金币切片:有金币奖励时 0 也是实测值;纯经验/未配置时该口径不可用。
-    /// 只计入 `on_victory` 指名表——掉落仅从该表抽取(sim.rs),金币奖励
-    /// 放在非胜利表(从未抽取)不是可测口径,纯结构零不得冒充实测值。
+    /// Whether there is a **drawable** gold-type loot reward.
+    /// `loot_gold_per_player` measures only the gold slice: 0 is a measured
+    /// value when gold rewards exist; the convention is unavailable for
+    /// pure-xp / unconfigured loot. Only the `on_victory`-named table is
+    /// counted — loot is drawn only from that table (sim.rs), so a gold
+    /// reward on a non-victory table (never drawn) is not a measurable
+    /// convention, and a pure structural zero must never masquerade as a
+    /// measured value.
     pub fn has_gold_reward(&self) -> bool {
         self.tables.get(&self.on_victory).is_some_and(|table| {
             table.weights.iter().any(|(name, w)| {
-                // 权重 0 的条目恒不可抽(抽取层按权重抽样):金币奖励挂在
-                // 权重 0 条目上从未产出,不是可测口径(2026-11-05 审核)。
+                // A weight-0 entry is never drawable (the draw layer
+                // samples by weight): a gold reward hung on a weight-0
+                // entry never produces anything, so it is not a measurable
+                // convention (2026-11-05 audit).
                 *w > 0.0 && self.rewards.get(name).is_some_and(|r| r.gold > 0)
             })
         })
@@ -70,8 +84,9 @@ impl LootConfig {
 }
 
 impl SimConfig {
-    /// `loot_gold_per_player` 是否可测:存在金币型掉落奖励(不是只看
-    /// loot 节是否在场——纯经验掉落 gold 全 0 时该 KPI 无金币口径)。
+    /// Whether `loot_gold_per_player` is measurable: a gold-type loot reward
+    /// exists (not just whether the loot section is present — with pure-xp
+    /// drops the gold values are all 0 and this KPI has no gold convention).
     pub fn loot_gold_measurable(&self) -> bool {
         self.loot.as_ref().is_some_and(LootConfig::has_gold_reward)
     }

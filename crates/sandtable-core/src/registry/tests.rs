@@ -27,7 +27,7 @@ fn unknown_path_suggests_alternatives() {
 #[test]
 fn valid_tree_passes() {
     let yaml = "schema_version: \"1\"\nscenario:\n  population: 100\ndungeon_stub: 1\n";
-    // dungeon_stub 是未知根键,应报错
+    // dungeon_stub is an unknown root key and must be rejected
     let root: Value = from_str(yaml).unwrap();
     assert!(check_tree(&root).is_err());
 
@@ -44,9 +44,11 @@ fn edit_distance_basics() {
     assert_eq!(edit_distance("", "ab"), 2);
 }
 
-/// 定轨字段已注册进参数表:YAML 入口放行(check_tree),数值通道可读可写
-/// (read_numeric / apply_numeric / read_u64_raw)。新增注册路径漏任何一臂
-/// 都会在此红(与 get_set_mirror_all_numeric_paths 同纪律)。
+/// Featured fields are registered in the parameter table: the YAML entry
+/// passes check_tree, and the numeric channel can read and write them
+/// (read_numeric / apply_numeric / read_u64_raw). A newly registered path
+/// missing either arm goes red here (same discipline as
+/// get_set_mirror_all_numeric_paths).
 #[test]
 fn featured_fields_registered_and_routable() {
     let yaml = "schema_version: \"1\"\nmodel:\n  gacha:\n    featured_rate: 0.5\n    featured_guarantee: 1\n";
@@ -96,8 +98,10 @@ fn unsigned_rejects_above_u32_max() {
 
 #[test]
 fn f64_slot_pity_soft_step_uses_finite_nonneg_not_u32_bound() {
-    // F64 槽(概率增量)不得套 u32 上界门:超 u32 的值仍应可写(与 YAML
-    // validate 的「非负有限」入口一致),但非有限/负值必须拒绝。
+    // F64 slots (probability increments) must not go through the u32 cap
+    // gate: values above u32 must stay writable (matching the YAML validate
+    // entry convention of "finite and non-negative"), but non-finite/
+    // negative values must be rejected.
     let mut cfg = SimConfig::default();
     apply_numeric(
         &mut cfg,
@@ -120,9 +124,11 @@ fn f64_slot_pity_soft_step_uses_finite_nonneg_not_u32_bound() {
 
 #[test]
 fn f64_slots_reject_nonfinite_and_negative() {
-    // L631:非负有限门扩展到全部 f64 槽(此前只 pity_soft_step)。NaN/Inf/
-    // 负值经数值通道必须拒绝,不静默写入污染仿真;validate 未覆盖的槽
-    // (tier_growth / reward_*_growth / xp_pow)由此获得数值通道防线。
+    // L631: the finite-non-negative gate extends to all f64 slots
+    // (previously only pity_soft_step). NaN/Inf/negative values through the
+    // numeric channel must be rejected, never silently written to pollute
+    // the simulation; slots not covered by validate (tier_growth /
+    // reward_*_growth / xp_pow) gain a numeric-channel defense here.
     let bad = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0];
     for path in [
         "model.combat.p_hit",
@@ -158,12 +164,15 @@ fn f64_slots_reject_nonfinite_and_negative() {
                 "{path} 应拒绝 {v}(非负有限),实际:{err}"
             );
         }
-        // 有效值仍可写(非负有限门不误伤合法值)
+        // valid values stay writable (the finite-non-negative gate must not
+        // reject legal values)
         let mut c = SimConfig::default();
         apply_numeric(&mut c, path, 0.5).unwrap();
     }
-    // cohort_weights:validate 允许单项为负(只要求每项有限且总和 > 0),故
-    // 只拒非有限;负值仍可写(与 validate 同口径,不额外加非负门)。
+    // cohort_weights: validate allows individual entries to be negative (it
+    // only requires each entry finite and the sum > 0), so only non-finite
+    // is rejected; negatives stay writable (same convention as validate, no
+    // extra non-negative gate).
     for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let mut c = SimConfig::default();
         let err = apply_numeric(&mut c, "scenario.population_mix.casual", v)
@@ -180,8 +189,10 @@ fn f64_slots_reject_nonfinite_and_negative() {
 
 #[test]
 fn exact_u64_accepts_above_u32_up_to_safe_integer() {
-    // C2 修复回归锁:u64 槽(seed)合法值域到 2^53−1,u32 上界不得误伤;
-    // 越 2^53−1 仍走安全整数门(明确拒绝不静默),不是 u32 门。
+    // C2 fix regression lock: the legal range of u64 slots (seed) reaches
+    // 2^53−1 and the u32 cap must not reject it; beyond 2^53−1 still goes
+    // through the safe-integer gate (explicit rejection, no silence), not
+    // the u32 gate.
     let mut cfg = SimConfig::default();
     apply_numeric(&mut cfg, "scenario.seed", 12_345_678_901.0).unwrap();
     assert_eq!(cfg.base_seed, 12_345_678_901);
@@ -194,8 +205,9 @@ fn exact_u64_accepts_above_u32_up_to_safe_integer() {
     );
 }
 
-/// read_numeric 与 apply_numeric 互为镜像:全部数值路径读出 → 写回 →
-/// 读出不变;非数值路径读必报错。新增注册表路径漏写读臂在此红。
+/// read_numeric and apply_numeric mirror each other: every numeric path
+/// reads → writes back → reads unchanged; non-numeric paths must error on
+/// read. A newly registered path missing the read arm goes red here.
 #[test]
 fn get_set_mirror_all_numeric_paths() {
     let cfg = crate::config::SimConfig::default();
@@ -225,8 +237,9 @@ fn get_set_mirror_all_numeric_paths() {
     }
 }
 
-/// WB-03.04:kind 串与 wasm/TS 桥的 ParamKind 字面量同形(serde 小写改名)。
-/// 新增枚举臂漏改名或拼错字面量在此红。
+/// WB-03.04: kind strings are identical to the ParamKind literals on the
+/// wasm/TS bridge (serde rename to lowercase). A new enum arm that misses
+/// the rename or misspells a literal goes red here.
 #[test]
 fn param_kind_serializes_to_lowercase_bridge_strings() {
     let cases = [
@@ -245,8 +258,9 @@ fn param_kind_serializes_to_lowercase_bridge_strings() {
     }
 }
 
-/// WB-03.04:注册项直出桥接面 = 恰四字段 path/kind/default/desc,内核没有
-/// 的可选元信息一概不出场(缺键 ≠ 空串)。
+/// WB-03.04: a registry entry serialized straight to the bridge surface =
+/// exactly four fields path/kind/default/desc; optional metadata the
+/// kernel does not have never appears (missing key ≠ empty string).
 #[test]
 fn param_spec_serializes_exactly_four_bridge_fields() {
     let v = serde_json::to_value(lookup("model.combat.p_hit").unwrap()).unwrap();
@@ -258,8 +272,10 @@ fn param_spec_serializes_exactly_four_bridge_fields() {
     assert!(!obj["desc"].as_str().unwrap().is_empty(), "desc 不为空串");
 }
 
-/// lookup 是精确寻址:命中返回注册项本体;未命中(相近拼写 / 大小写 /
-/// 空串)一律 None,不做近似或折叠匹配(sweep/override 的寻址前提)。
+/// lookup is exact addressing: a hit returns the registry entry itself; a
+/// miss (nearby spelling / case difference / empty string) is always None,
+/// with no fuzzy or folded matching (the addressing premise of
+/// sweep/override).
 #[test]
 fn lookup_matches_paths_exactly_or_none() {
     let sp = lookup("scenario.duration").unwrap();
@@ -270,8 +286,10 @@ fn lookup_matches_paths_exactly_or_none() {
     assert!(lookup("").is_none());
 }
 
-/// all() 与 lookup 互为镜像:全部注册路径可被 lookup 命中且是同一项,
-/// 路径前缀恰落在 scenario / model 两节(新增注册项挂错节在此红)。
+/// all() and lookup mirror each other: every registered path is hit by
+/// lookup and is the same entry, with path prefixes falling exactly under
+/// the two sections scenario / model (a new entry registered under the
+/// wrong section goes red here).
 #[test]
 fn all_paths_roundtrip_through_lookup_with_section_prefix() {
     let mut saw_scenario = false;

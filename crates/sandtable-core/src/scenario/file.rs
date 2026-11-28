@@ -1,5 +1,6 @@
-//! 场景 YAML 的文档面(文档 03 章):scenario / model 节结构与编译
-//! (into_config → SimConfig + 语义校验)。
+//! Document surface of scenario YAML (doc ch. 03): scenario / model section
+//! structures and compilation (into_config → SimConfig + semantic
+//! validation).
 
 use serde::Deserialize;
 
@@ -45,10 +46,12 @@ impl Default for ScenarioSection {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 struct ModelSection {
-    // 注意(2026-11-09 I-034):`model.stage_rules` 有意无字段——工作台
-    // 编辑器写入的该节经 registry check_section 形状放行后,在此被 serde
-    // 静默丢弃(无 deny_unknown_fields),不进仿真;死配置现状已在
-    // registry 特例处与编辑器 UI 显式声明。
+    // Note (2026-11-09 I-034): `model.stage_rules` deliberately has no
+    // field — this section written by the workbench editor passes the
+    // registry check_section shape gate and is then silently dropped here
+    // by serde (no deny_unknown_fields), never entering the simulation; the
+    // dead-config status quo is declared explicitly at the registry special
+    // case and in the editor UI.
     warrior: WarriorConfig,
     whale_gain_mult: i64,
     combat: CombatConfig,
@@ -127,7 +130,7 @@ impl ScenarioFile {
     }
 }
 
-/// 时长解析:仅支持 "<N>d"(N ≥ 1)。
+/// Duration parsing: only "<N>d" is supported (N ≥ 1).
 pub(super) fn parse_duration(s: &str) -> Result<u32, Error> {
     let Some(num) = s.strip_suffix('d') else {
         return Err(Error::Config(format!(

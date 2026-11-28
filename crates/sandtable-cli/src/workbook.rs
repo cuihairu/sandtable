@@ -1,21 +1,33 @@
-//! XLSX 工作流数据包(todo「Excel / JMP / Origin 文件工作流」;文档 09 章数据契约)。
+//! XLSX workflow data package (todo "Excel / JMP / Origin file workflows";
+//! doc ch. 09 data contract).
 //!
-//! 产物是唯一数据源:同一份字段、同一顺序、同一转义直接进多工作表工作簿,
-//! 本模块不重算数值、不改列名、不补空列(字段映射复用 = 读同一份产物)。
-//! CSV / JSON 通道无条件可用;Parquet 批次输入通道(feature `parquet`,文档 09 章
-//! 的 `cohort.parquet`)与 CSV 通道同构——同一单元格语义(数值推断 / 空串留空),
-//! 只是载体从 RFC 4180 换成 Arrow 契约。
-//! 字段字典来自内核 [`kpi_dict`](sandtable_core::kpi_dict),与 CSV 列名、
-//! sweep.json 约束名同口径,壳层不复制指标清单。
+//! Artifacts are the single data source: the same fields, the same order,
+//! the same escaping go straight into a multi-sheet workbook; this module
+//! does not recompute numbers, does not rename columns, does not pad empty
+//! columns (field mapping reuse = reading the same artifacts). The CSV /
+//! JSON channels are unconditionally available; the Parquet batch input
+//! channel (feature `parquet`, doc ch. 09's `cohort.parquet`) is isomorphic
+//! with the CSV channel — the same cell semantics (numeric inference / empty
+//! string stays empty), only the carrier changes from RFC 4180 to the Arrow
+//! contract.
+//! The field dictionary comes from the kernel
+//! [`kpi_dict`](sandtable_core::kpi_dict), sharing the contract of CSV column
+//! names and sweep.json constraint names; the shell does not duplicate the
+//! metric list.
 //!
-//! 红线:
-//! - 缺席的产物**不出表也不出空表**,只记进 manifest 的 absent 行(缺席 ≠ 空表);
-//! - 一个 sheet 一张表、单行表头、无合并单元格、无尾随空行——Power Query 与
-//!   数据透视表按列直读,不做多行表头推断;
-//! - 数值单元格走真实数值(不是文本数字),透视 / 排序 / 求和不产生
-//!   「文本型数字」告警;XLSX 单元格精度为 15 位有效数字,是格式上限;
-//! - 与参数表导入导出(两条 CSV 通路,文档 09 章)互补:工作簿是**只读数据
-//!   交付**,不是配置入口,不做多工作表 → 配置树映射(该结论不因本命令改变)。
+//! Hard rules:
+//! - A missing artifact produces **no sheet and no empty sheet**; it is only
+//!   recorded as an absent row in the manifest (missing ≠ empty sheet);
+//! - One sheet per table, single header row, no merged cells, no trailing
+//!   blank rows — Power Query and pivot tables read columns directly, with
+//!   no multi-row-header inference;
+//! - Numeric cells carry real numbers (not text-numbers), so pivoting /
+//!   sorting / summing never triggers "number stored as text" warnings;
+//!   XLSX cell precision is 15 significant digits — a format cap;
+//! - Complementary to the parameter-table import/export (two CSV paths,
+//!   doc ch. 09): the workbook is a **read-only data deliverable**, not a
+//!   config entry point; no multi-sheet → config-tree mapping (that decision
+//!   is unchanged by this command).
 
 use std::fs;
 use std::io::Write as _;
@@ -26,18 +38,22 @@ use anyhow::{bail, Context};
 use sandtable_core::experiment::Comparison;
 use sandtable_core::kpi_dict::{self, MetricKind};
 
-/// 归档时间戳恒为 1980-01-01 00:00:00(与 .sandtable 项目包同一条纪律):
-/// 同一输入两次打包字节一致,工作簿可做产物对账,不混入墙钟。
+/// Archive timestamp fixed at 1980-01-01 00:00:00 (same discipline as the
+/// .sandtable project package): packing the same input twice yields identical
+/// bytes, workbooks can be reconciled against artifacts, and no wall clock
+/// leaks in.
 const FIXED_MTIME: (u16, u8, u8, u8, u8, u8) = (1980, 1, 1, 0, 0, 0);
 
-/// 一张表:单行表头 + 数据行。列数以表头为准,行不越界也不补空列。
+/// One sheet: single header row + data rows. Column count follows the
+/// header; rows never exceed it and never pad empty columns.
 pub struct Sheet {
     name: String,
     header: Vec<String>,
     rows: Vec<Vec<Cell>>,
 }
 
-/// 单元格:数值走真数值;空字段是空单元格(区别于空串文本)。
+/// A cell: numbers carry real numeric values; an empty field is a blank
+/// cell (distinct from empty-string text).
 #[derive(Debug, Clone, PartialEq)]
 enum Cell {
     Text(String),
@@ -46,7 +62,8 @@ enum Cell {
 }
 
 impl Cell {
-    /// 产物字段 → 单元格:可解析为有限浮点的是数值,其余按文本,空串留空。
+    /// Artifact field → cell: parseable as a finite float means numeric,
+    /// otherwise text, empty string stays blank.
     fn from_field(field: &str) -> Self {
         if field.is_empty() {
             return Cell::Blank;
@@ -57,8 +74,9 @@ impl Cell {
         }
     }
 
-    /// 标识 / 版本类字段 → 文本单元格:不做数值推断(版本号 "1" 是标签,
-    /// 不是数,推成数值会把 manifest 的版本列变成分列混型)。
+    /// Identity / version-like fields → text cell: no numeric inference
+    /// (version "1" is a label, not a number; inferring it to numeric would
+    /// make the manifest's version column mixed-type across rows).
     fn from_text(field: &str) -> Self {
         if field.is_empty() {
             Cell::Blank
@@ -88,8 +106,9 @@ impl Cell {
     }
 }
 
-/// 数值文本:Rust Display 是最短往返表示,parse 回同一 f64(与产物 CSV 的
-/// `to_string` 同口径,读入输出不引入数值漂移)。
+/// Numeric text: Rust's Display is the shortest round-trip representation;
+/// parsing returns the same f64 (same contract as the artifact CSV's
+/// `to_string` — no numeric drift introduced between read-in and output).
 fn number_text(value: f64) -> String {
     value.to_string()
 }
@@ -109,8 +128,9 @@ fn xml_escape(text: &str) -> String {
     out
 }
 
-/// 0 基列号 → Excel 列标(A、Z、AA)。写入端与读回端(xlsx 模块错误
-/// 定位)共用同一套列标,保证错误行号在 Excel 里直接可寻址。
+/// 0-based column index → Excel column letter (A, Z, AA). Writer and reader
+/// (the xlsx module's error location) share one column-letter scheme so
+/// error row/column addresses are directly usable in Excel.
 pub fn col_letter(index: usize) -> String {
     let mut out = String::new();
     let mut n = index;
@@ -133,16 +153,18 @@ impl Sheet {
         }
     }
 
-    /// 从表头 + 文本行构造一张表:逐字段数值推断(与 `push_rows` 同口径)。
-    /// 供往返回写(模拟用户在 Excel 里改完观测列再打包)与测试使用;
-    /// 产物主装配路径仍走 `build`,不经过这里。
+    /// Build a sheet from a header + text rows: per-field numeric inference
+    /// (same contract as `push_rows`). Used by the round-trip repack path
+    /// (simulating a user editing observation columns in Excel) and tests;
+    /// the artifact main assembly path still goes through `build`, not here.
     pub fn from_table(name: &str, header: Vec<String>, rows: Vec<Vec<String>>) -> Self {
         let mut sheet = Sheet::new(name, header);
         sheet.push_rows(rows);
         sheet
     }
 
-    /// 文本行入表:逐字段转单元格(数值字段成真数值)。
+    /// Text rows into the sheet: field by field into cells (numeric fields
+    /// become real numbers).
     fn push_rows(&mut self, rows: Vec<Vec<String>>) {
         self.rows.extend(rows.into_iter().map(|r| {
             r.into_iter()
@@ -151,8 +173,10 @@ impl Sheet {
         }));
     }
 
-    /// 全文本行入表:不做数值推断(manifest 这类"清单表"的版本 / 计数列
-    /// 是标签语义,混进数值单元格反而让列内类型不一致)。
+    /// All-text rows into the sheet: no numeric inference (inventory-style
+    /// tables like the manifest carry label semantics in their version /
+    /// count columns; mixing in numeric cells would make column types
+    /// inconsistent within the column).
     fn push_text_rows(&mut self, rows: Vec<Vec<String>>) {
         self.rows.extend(
             rows.into_iter()
@@ -172,7 +196,8 @@ impl Sheet {
         &self.name
     }
 
-    /// 工作表 XML:首个 sheetData 前无多余节点,单行表头在 r=1。
+    /// Sheet XML: no extra nodes before the first sheetData; the single
+    /// header row sits at r=1.
     fn xml(&self) -> String {
         let mut out = String::new();
         out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
@@ -200,14 +225,15 @@ impl Sheet {
     }
 }
 
-/// 工作簿: sheets 按加入顺序排列,首个是 manifest。
+/// Workbook: sheets in insertion order, the first being the manifest.
 pub struct Workbook {
     sheets: Vec<Sheet>,
 }
 
 impl Workbook {
-    /// 从给定表装配工作簿(sheets 顺序即工作表顺序)。`Workbook::write`
-    /// 的空表守卫、表名合法化在这里同样生效。
+    /// Assemble a workbook from the given sheets (sheet order = worksheet
+    /// order). `Workbook::write`'s empty-sheet guard and sheet-name
+    /// sanitization apply here equally.
     pub fn from_sheets(sheets: Vec<Sheet>) -> Self {
         Workbook { sheets }
     }
@@ -216,12 +242,14 @@ impl Workbook {
         self.sheets.len()
     }
 
-    /// 写 .xlsx(deflate 归档;时间戳恒定,同输入同字节)。
+    /// Write the .xlsx (deflate archive; fixed timestamps, same input same
+    /// bytes).
     pub fn write(&self, path: &Path) -> anyhow::Result<()> {
         if self.sheets.is_empty() {
             bail!("工作簿没有工作表");
         }
-        // 逐表加入:与**已加入**的表名比对,不拿自己与自己撞名。
+        // Add sheets one by one: compare against **already-added** names,
+        // never against itself.
         let mut names: Vec<String> = Vec::with_capacity(self.sheets.len());
         for sheet in &self.sheets {
             let taken: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -262,7 +290,8 @@ impl Workbook {
     }
 }
 
-/// 工作表名合法化:去禁用字符、按字符(非字节)截到 31 位、重名加序号后缀。
+/// Sheet-name sanitization: strip forbidden characters, truncate to 31
+/// characters (not bytes), and suffix duplicates with a sequence number.
 fn sanitize_sheet_name(raw: &str, taken: &[&str]) -> String {
     let cleaned: String = raw
         .chars()
@@ -326,8 +355,9 @@ fn workbook_rels_xml(sheet_count: usize) -> String {
 
 const ROOT_RELS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>";
 
-/// 读产物 CSV:首行是表头;支持引号字段(内嵌逗号 / 换行 / 双引号转义),
-/// 与本 CLI `csv_field` 写出端同一套 RFC 4180 口径。
+/// Read an artifact CSV: first line is the header; quoted fields supported
+/// (embedded commas / newlines / escaped double quotes), the same RFC 4180
+/// contract as this CLI's `csv_field` writer.
 fn read_csv(path: &Path) -> anyhow::Result<(Vec<String>, Vec<Vec<String>>)> {
     let text = fs::read_to_string(path).with_context(|| format!("读 {} 失败", path.display()))?;
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -379,9 +409,11 @@ fn read_csv(path: &Path) -> anyhow::Result<(Vec<String>, Vec<Vec<String>>)> {
     Ok((header.clone(), rows.into_iter().skip(1).collect()))
 }
 
-/// manifest 工作表:工作簿自描述(sheet 清单 + 版本 + 缺席产物记录)。
-/// `data` 是本工作簿除 manifest 外的全部表(已含 metric_dictionary),
-/// manifest 自己的规模由 `self_rows` 给出,因此清单不含任何缺项。
+/// The manifest sheet: the workbook's self-description (sheet list +
+/// versions + absent-artifact records). `data` is every sheet in this
+/// workbook except the manifest (already including metric_dictionary);
+/// the manifest's own size is given by `self_rows`, so the listing has no
+/// missing entries.
 fn manifest_sheet(
     data: &[(&'static str, usize, usize)],
     self_rows: usize,
@@ -445,10 +477,12 @@ fn manifest_sheet(
     sheet
 }
 
-/// 读 `cohort.parquet`(feature `parquet` 的 Arrow 批次;文档 09 章)为
-/// 一张工作表:字段 / 列序 / 数值语义与 CSV 通道同构(空值 → 空单元格,
-/// 数值走 Display → 回 `from_field` 的真数值,文本按原文,其余类型显式
-/// 报错)。空批次(只有 schema)仍出表(有表头、零数据行),不伪造行。
+/// Read `cohort.parquet` (feature `parquet`'s Arrow batches; doc ch. 09)
+/// into a sheet: fields / column order / numeric semantics are isomorphic
+/// with the CSV channel (null → blank cell, numbers via Display → real
+/// numbers through `from_field`, text verbatim, other types explicitly
+/// error). An empty batch (schema only) still produces a sheet (header,
+/// zero data rows) — no fabricated rows.
 #[cfg(feature = "parquet")]
 fn read_parquet_csv(path: &Path) -> anyhow::Result<(Vec<String>, Vec<Vec<String>>)> {
     use anyhow::Context as _;
@@ -521,7 +555,8 @@ fn read_parquet_csv(path: &Path) -> anyhow::Result<(Vec<String>, Vec<Vec<String>
     Ok((header, rows))
 }
 
-/// 工作表名 → 数据来源(产物文件或内核来源);全函数,不做兜底猜测。
+/// Sheet name → data source (artifact file or kernel source); total
+/// function, no fallback guessing.
 fn source_of(sheet_name: &str) -> &'static str {
     match sheet_name {
         "manifest" => "this workbook",
@@ -536,7 +571,8 @@ fn source_of(sheet_name: &str) -> &'static str {
     }
 }
 
-/// 字段字典工作表:内核指标口径(与 CSV 列名、sweep.json 约束名同口径)。
+/// Field dictionary sheet: kernel metric contracts (same terms as CSV
+/// column names and sweep.json constraint names).
 fn metric_dictionary_sheet(dict_version: &str) -> Sheet {
     let mut sheet = Sheet::new(
         "metric_dictionary",
@@ -570,7 +606,8 @@ fn metric_dictionary_sheet(dict_version: &str) -> Sheet {
     sheet
 }
 
-/// 差异工作表:A/B 比较,一行一指标;字段与 comparison.json 同名同义。
+/// Comparison sheet: one row per metric for the A/B comparison; field
+/// names and meanings match comparison.json.
 fn comparison_sheet(comparison: &Comparison) -> Sheet {
     let mut sheet = Sheet::new(
         "comparison",
@@ -614,7 +651,8 @@ fn comparison_sheet(comparison: &Comparison) -> Sheet {
     sheet
 }
 
-/// 装配结果:工作簿 + 各表规模 + 缺席产物清单(供 CLI 回执)。
+/// Assembly result: workbook + per-sheet sizes + absent-artifact list (for
+/// the CLI receipt).
 pub struct Package {
     pub workbook: Workbook,
     pub present: Vec<(&'static str, usize, usize)>,
@@ -628,7 +666,8 @@ const KNOWN_ARTIFACTS: &str =
 const KNOWN_ARTIFACTS: &str =
     "params.csv / candidates.csv / summary.csv / comparison.json / days.csv";
 
-/// 装配工作流数据包:读 dir 下已有产物,缺席记 manifest,不出空表。
+/// Assemble the workflow data package: read the artifacts present under
+/// dir, record absences in the manifest, never emit empty sheets.
 pub fn build(dir: &Path) -> anyhow::Result<Package> {
     if !dir.is_dir() {
         bail!(
@@ -710,8 +749,9 @@ pub fn build(dir: &Path) -> anyhow::Result<Package> {
 
     let dict_version = kpi_dict::METRIC_DICT_VERSION;
     let dict_rows = kpi_dict::metric_definitions().len();
-    // 先把全量表清单定下来(含 metric_dictionary 与 manifest 自己),
-    // 再据此生成 manifest,否则 manifest 会漏报自己与字典表。
+    // Fix the full sheet listing first (including metric_dictionary and the
+    // manifest itself), then generate the manifest from it — otherwise the
+    // manifest under-reports itself and the dictionary sheet.
     data_present.push(("metric_dictionary", dict_rows, 8));
     let self_rows = manifest_row_count(&data_present, &absent);
     let mut present: Vec<(&'static str, usize, usize)> = vec![("manifest", self_rows, 6)];
@@ -735,12 +775,14 @@ pub fn build(dir: &Path) -> anyhow::Result<Package> {
     })
 }
 
-/// manifest 行数:两条版本行 + 全部表清单(含 manifest 自己)+ absent。
+/// Manifest row count: two version rows + the full sheet listing (including
+/// the manifest itself) + absent.
 fn manifest_row_count(data: &[(&'static str, usize, usize)], absent: &[&'static str]) -> usize {
     2 + 1 + data.len() + absent.len()
 }
 
-/// 读一个产物 CSV 入表:缺席则记 absent(缺席 ≠ 空表,不生成空表)。
+/// Read one artifact CSV into a sheet: absence is recorded in absent
+/// (missing ≠ empty sheet — no empty sheet is generated).
 fn push_csv(
     dir: &Path,
     sheet_name: &'static str,
@@ -769,8 +811,9 @@ fn push_csv(
 }
 
 #[cfg(feature = "parquet")]
-/// 读一个产物 Parquet 入表(边界①:cohort.parquet 的 Arrow 批次通道):
-/// 缺席记 absent,不生成空表;存在即按 Arrow 契约转单元格。
+/// Read one artifact Parquet into a sheet (edge ①: cohort.parquet's Arrow
+/// batch channel): absence is recorded in absent, no empty sheet generated;
+/// presence converts cells by the Arrow contract.
 fn push_parquet(
     dir: &Path,
     sheet_name: &'static str,
@@ -826,7 +869,8 @@ mod tests {
             Cell::Text("model.warrior.attack".into())
         );
         assert_eq!(Cell::from_field("inf"), Cell::Text("inf".into()));
-        // 版本号是标签:不做数值推断,manifest 版本列才不混型
+        // Versions are labels: no numeric inference, so the manifest version
+        // column stays type-consistent
         assert_eq!(Cell::from_text("1"), Cell::Text("1".into()));
         assert_eq!(Cell::from_text("0.1.0"), Cell::Text("0.1.0".into()));
         assert_eq!(Cell::from_text(""), Cell::Blank);

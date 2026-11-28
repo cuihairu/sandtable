@@ -1,4 +1,5 @@
-//! 配置域测试:校验门逐域覆盖 + config_hash 缺省稳定性。
+//! Config-domain tests: per-domain validation-gate coverage + config_hash
+//! default stability.
 
 use std::collections::BTreeMap;
 
@@ -8,8 +9,9 @@ use super::*;
 mod tests {
     use super::*;
 
-    /// 公式槽在 validate 编译(文档 07 章:加载期编译):语法 / 白名单
-    /// 错误报出槽名与原因,默认公式必须通过。
+    /// Formula slots compile inside validate (doc ch. 07: load-time
+    /// compilation): syntax / whitelist errors report the slot name and
+    /// cause; the default formula must pass.
     #[test]
     fn validate_formula_slot_compile_error() {
         let mut cfg = SimConfig::default();
@@ -28,11 +30,12 @@ mod tests {
         assert!(validate(&SimConfig::default()).is_ok());
     }
 
-    /// ST-AUD-02 / I-002:players / days 上界与 players×days 预算。
-    /// 单维超限与规模超预算都返回结构化 ConfigError,不得放行到 OOM。
+    /// ST-AUD-02 / I-002: players / days upper bounds and the players×days
+    /// budget. Single-dim over-limit and scale over-budget both return a
+    /// structured ConfigError — never let it through to OOM.
     #[test]
     fn validate_sim_scale_budget_bounds() {
-        // 单维超上界(预算本身)
+        // Single dim over its upper bound (the budget itself)
         let cfg = SimConfig {
             players: MAX_SIM_DIM + 1,
             ..SimConfig::default()
@@ -47,7 +50,8 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("days"), "{msg}");
 
-        // players×days 超预算但单维未超:10000×30=30万 合法,20000×30=60万 超
+        // players×days over budget with single dims within bounds:
+        // 10000×30=300k is legal, 20000×30=600k is over
         let cfg = SimConfig {
             players: 20_000,
             days: 30,
@@ -56,7 +60,7 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("players × days"), "{msg}");
 
-        // 恰在预算内:400000 合法
+        // Exactly at budget: 400000 is legal
         let cfg = SimConfig {
             players: 20_000,
             days: 20,
@@ -65,8 +69,10 @@ mod tests {
         assert!(validate(&cfg).is_ok());
     }
 
-    /// 比值口径约束(阻力 #1 显式性):ratio_k 只在 damage_model: ratio 下
-    /// 生效;口径未切时给出即报错,k 非正报错;缺省配置保持合法。
+    /// Ratio-convention constraint (friction #1 explicitness): ratio_k only
+    /// takes effect under damage_model: ratio; supplying it before the
+    /// convention is switched errors, non-positive k errors; the default
+    /// config stays legal.
     #[test]
     fn validate_ratio_model_constraint() {
         let mut cfg = SimConfig::default();
@@ -88,9 +94,10 @@ mod tests {
             gacha: Some(Default::default()),
             ..SimConfig::default()
         };
-        // 无定轨组合约束按 base_rate × featured_rate 下界校验,把 base_rate
-        // 钉在下限,确保 featured_rate 侧单独触发(默认 base_rate=0.02 会
-        // 掩盖组合越界)。
+        // Without the featured path, the combined constraint is validated by
+        // the base_rate × featured_rate lower bound; pinning base_rate at its
+        // floor ensures the featured_rate side alone triggers (the default
+        // base_rate=0.02 would mask the combined violation).
         cfg.gacha.as_mut().unwrap().base_rate = MIN_GACHA_BASE_RATE;
 
         assert!(validate(&cfg).is_ok());
@@ -121,23 +128,29 @@ mod tests {
         cfg.gacha.as_mut().unwrap().featured_rate = 1.0;
         assert!(validate(&cfg).is_ok());
 
-        // 2026-11-06 审核发现:无定轨时目标命中概率为
-        // base_rate × featured_rate;两个下限相乘仅 1e-8,触限概率趋于 1。
-        // 2026-11-07 复审:统一守卫要求会话目标命中期望数下界 ≥ 100
-        // (触限概率 ≤ e^{-100});无定轨 + 无硬保底特例即乘积 ≥ 100/MAX。
+        // 2026-11-06 audit finding: without the featured path the target-hit
+        // probability is base_rate × featured_rate; multiplying the two floors
+        // gives only 1e-8, cap-arrival probability tends to 1.
+        // 2026-11-07 re-review: the unified guard requires the session's
+        // expected target hits lower bound ≥ 100 (cap-arrival probability
+        // ≤ e^{-100}); the no-featured-path + no-hard-pity special case is
+        // simply product ≥ 100/MAX.
         cfg.gacha.as_mut().unwrap().featured_guarantee = 0;
         cfg.gacha.as_mut().unwrap().base_rate = MIN_GACHA_BASE_RATE;
         cfg.gacha.as_mut().unwrap().featured_rate = 0.5;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("目标命中率过低"), "{msg}");
 
-        // featured_rate 拉满:命中期望下界恰为 100,放行(边界取 < 严格比较)。
+        // featured_rate maxed: the expected-hits lower bound is exactly 100,
+        // allowed (the bound uses strict <).
         cfg.gacha.as_mut().unwrap().featured_rate = 1.0;
         assert!(validate(&cfg).is_ok());
 
         cfg.gacha.as_mut().unwrap().featured_rate = 0.5;
-        // 有定轨(g=1)走 Chernoff 分支:μ = MAX × base_rate ≥ max(2(g+1), 800)
-        // 即可,featured_rate 不进入该分支(定轨必触发的路径与直中概率无关)。
+        // With the featured path (g=1) the Chernoff branch applies:
+        // μ = MAX × base_rate ≥ max(2(g+1), 800) suffices; featured_rate does
+        // not enter this branch (the guaranteed-trigger path is unrelated to
+        // direct-hit probability).
         cfg.gacha.as_mut().unwrap().base_rate = 0.02;
         cfg.gacha.as_mut().unwrap().featured_guarantee = 1;
         match validate(&cfg) {
@@ -146,11 +159,15 @@ mod tests {
         }
     }
 
-    /// 练级环耦合(阻力 #4 显式性):产出面与行为带互相咬合,单边给出报错。
+    /// Training-loop coupling (friction #4 explicitness): the output side and
+    /// the behavior band interlock; supplying one side alone errors.
     #[test]
     fn validate_training_loop_coupling() {
-        // 62e1185 起缺省已带训练产出(Some{xp:400,gold:150})且各分群 p_training=0.1,
-        // 默认行为带已满足耦合;要构造「产出面有、行为带无」须显式把三群 p_training 清零。
+        // Since 62e1185 the default carries training output
+        // (Some{xp:400,gold:150}) with p_training=0.1 for every cohort, so the
+        // default behavior band already satisfies the coupling; constructing
+        // "output side present, behavior band absent" requires explicitly
+        // zeroing all three cohorts' p_training.
         let mut cfg = SimConfig {
             training: Some(TrainingConfig { xp: 100, gold: 10 }),
             ..SimConfig::default()
@@ -159,38 +176,41 @@ mod tests {
         cfg.behavior.core.p_training = 0.0;
         cfg.behavior.whale.p_training = 0.0;
         let msg = validate(&cfg).unwrap_err().to_string();
-        assert!(msg.contains("p_training"), "{msg}"); // 产出面有、行为带无
+        assert!(msg.contains("p_training"), "{msg}"); // output side present, behavior band absent
 
         cfg.behavior.casual.p_dungeon = 0.5;
         cfg.behavior.casual.p_upgrade = 0.1;
-        cfg.behavior.casual.p_training = 0.4; // 合计恰为 1
+        cfg.behavior.casual.p_training = 0.4; // sums to exactly 1
         assert!(validate(&cfg).is_ok());
 
-        // 零产出产出面合法(参数模板回导产生):惰性、不报死配置
+        // A zero-output training side is legal (produced by parameter-template
+        // back-export): it is inert, not a dead config
         let zero = SimConfig {
             training: Some(TrainingConfig { xp: 0, gold: 0 }),
             ..SimConfig::default()
         };
         assert!(validate(&zero).is_ok());
 
-        // 62e1185 起缺省已带训练产出,要构造「行为带有、产出面无」须显式 training: None。
+        // Since 62e1185 the default carries training output; constructing
+        // "behavior band present, output side absent" requires explicit
+        // training: None.
         let cfg2 = SimConfig {
             training: None,
             behavior: {
                 let mut b = BehaviorConfig::default();
-                b.core.p_training = 0.1; // 0.6 + 0.3 + 0.1 合计恰为 1
+                b.core.p_training = 0.1; // 0.6 + 0.3 + 0.1 sums to exactly 1
                 b
             },
             ..SimConfig::default()
         };
         let msg = validate(&cfg2).unwrap_err().to_string();
-        assert!(msg.contains("model.training"), "{msg}"); // 行为带有、产出面无
+        assert!(msg.contains("model.training"), "{msg}"); // behavior band present, output side absent
 
         let cfg3 = SimConfig {
             behavior: {
                 let mut b = BehaviorConfig::default();
                 b.whale.p_dungeon = 0.8;
-                b.whale.p_training = 0.3; // 0.8 + 0.3(升级)+ 0.3 > 1
+                b.whale.p_training = 0.3; // 0.8 + 0.3 (upgrade) + 0.3 > 1
                 b
             },
             ..SimConfig::default()
@@ -199,8 +219,9 @@ mod tests {
         assert!(msg.contains("p_training"), "{msg}");
     }
 
-    /// 新口径字段缺省不进 canonical JSON:旧配置(无字段)与缺省配置
-    /// config_hash 逐字节一致——加字段不改存量语义。
+    /// New-convention fields absent by default do not enter canonical JSON: a
+    /// legacy config (no field) and the default config have byte-identical
+    /// config_hash — adding a field does not change existing semantics.
     #[test]
     fn config_hash_stable_when_optional_absent() {
         let legacy = SimConfig::default();
@@ -211,10 +232,12 @@ mod tests {
         assert_ne!(config_hash(&switched), config_hash(&legacy));
     }
 
-    /// 掉落面校验(文档 24 章 R1):rate_mult 非正、空表名、全零权重、
-    /// 非有限负数逐项报错;合法表正常加载(结算已接入仿真——注释曾写
-    /// 「未接入被拒」,与现实相反,I-033 更正);loot 缺省(None)不进
-    /// canonical JSON。
+    /// Loot-section validation (doc ch. 24 R1): non-positive rate_mult, empty
+    /// table name, all-zero weights, non-finite / negative values each raise
+    /// their own error; a legal table loads normally (settlement is wired into
+    /// the simulation — an old comment claimed "rejected as unwired", the
+    /// opposite of reality; corrected per I-033); loot absent by default
+    /// (None) does not enter canonical JSON.
     #[test]
     fn validate_loot_section() {
         fn loot(
@@ -248,14 +271,14 @@ mod tests {
                 .collect()
         }
 
-        // rate_mult 非正
+        // Non-positive rate_mult
         for rm in [0.0, -1.0] {
             let msg = validate(&loot(rm, "", Default::default(), Default::default()))
                 .unwrap_err()
                 .to_string();
             assert!(msg.contains("rate_mult"), "{msg}");
         }
-        // 空表名
+        // Empty table name
         let cfg = loot(
             1.0,
             "",
@@ -271,11 +294,11 @@ mod tests {
         );
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("表名"), "{msg}");
-        // 空表(无权重)
+        // Empty table (no weights)
         let cfg = loot(1.0, "", table(BTreeMap::new()), Default::default());
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("chest"), "{msg}");
-        // 全零权重
+        // All-zero weights
         let cfg = loot(
             1.0,
             "",
@@ -284,7 +307,7 @@ mod tests {
         );
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("权重"), "{msg}");
-        // 非有限权重
+        // Non-finite weights
         let cfg = loot(
             1.0,
             "",
@@ -293,15 +316,15 @@ mod tests {
         );
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("权重"), "{msg}");
-        // on_victory 缺失(空串)
+        // on_victory missing (empty string)
         let cfg = loot(1.0, "", table(w(&[("a", 1.0)])), rw(&[("a", (1, 0))]));
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("on_victory"), "{msg}");
-        // on_victory 指向不存在的表
+        // on_victory points at a nonexistent table
         let cfg = loot(1.0, "nope", table(w(&[("a", 1.0)])), rw(&[("a", (1, 0))]));
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("on_victory") && msg.contains("nope"), "{msg}");
-        // 权重条目缺 rewards 定义
+        // Weight entry with no rewards definition
         let cfg = loot(
             1.0,
             "chest",
@@ -310,7 +333,7 @@ mod tests {
         );
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("rewards") && msg.contains("b"), "{msg}");
-        // rewards 条目无表引用(死配置)
+        // rewards entry referenced by no table (dead config)
         let cfg = loot(
             1.0,
             "chest",
@@ -319,15 +342,16 @@ mod tests {
         );
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("dead"), "{msg}");
-        // 数额为负
+        // Negative amounts
         let cfg = loot(1.0, "chest", table(w(&[("a", 1.0)])), rw(&[("a", (-1, 0))]));
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("负"), "{msg}");
-        // 数额全零
+        // All-zero amounts
         let cfg = loot(1.0, "chest", table(w(&[("a", 1.0)])), rw(&[("a", (0, 0))]));
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("全为零"), "{msg}");
-        // 合法配置:结算已接入,加载通过(docs/loot-settlement-design.md)
+        // Legal config: settlement is wired in, loads fine
+        // (docs/loot-settlement-design.md)
         let cfg = loot(
             1.5,
             "chest",
@@ -344,12 +368,15 @@ mod tests {
         );
         assert!(validate(&cfg).is_ok(), "{:?}", validate(&cfg).err());
 
-        // loot = None 缺省不进 canonical JSON(训练字段先例)
+        // loot = None by default does not enter canonical JSON (training-field
+        // precedent)
         assert!(SimConfig::default().loot.is_none());
     }
 
-    /// 概率面边界(审核整改 P1):流失概率与行为概率的 NaN/越界逐字段拦截。
-    /// NaN 此前的行为是比较恒假,恰好越过 `< 0.0 || > 1.0` 形态的检查。
+    /// Probability-surface boundaries (audit remediation P1): NaN / out-of-range
+    /// churn and behavior probabilities are intercepted field by field.
+    /// NaN previously compared always-false and slipped past checks of the
+    /// `< 0.0 || > 1.0` shape.
     #[test]
     fn validate_probability_bounds() {
         fn churn_err(p_base: f64, p_stall: f64) -> String {
@@ -362,7 +389,8 @@ mod tests {
         assert!(churn_err(0.003, f64::NAN).contains("p_stall"));
         assert!(churn_err(0.003, 1.5).contains("p_stall"));
         assert!(churn_err(-0.1, 0.05).contains("p_base"));
-        // 合法边界:p_base=0 / p_stall=1 通过(流失概率允许闭区间)
+        // Legal boundaries: p_base=0 / p_stall=1 pass (churn probabilities
+        // allow the closed interval)
         assert!(validate(&{
             let mut cfg = SimConfig::default();
             cfg.churn.p_base = 0.0;
@@ -388,12 +416,13 @@ mod tests {
                 .to_string()
                 .contains("sessions_frac"));
         }
-        // sessions_frac 合法边界 0.0 / 1.0 通过(缺省即 0.5)
+        // sessions_frac legal boundaries 0.0 / 1.0 pass (default is 0.5)
         assert!(validate(&SimConfig::default()).is_ok());
     }
 
-    /// 公式求值安全边界(审核整改 P1):xp_needed 求值 ≤ 0(含 (0,1) 截断
-    /// 为 0)或非有限时,validate 拒绝;默认公式必须通过。
+    /// Formula-evaluation safety bound (audit remediation P1): when xp_needed
+    /// evaluates ≤ 0 (including (0,1) truncating to 0) or non-finite, validate
+    /// rejects; the default formula must pass.
     #[test]
     fn validate_xp_needed_evaluation_positive() {
         let mut cfg = SimConfig::default();
@@ -417,8 +446,10 @@ mod tests {
         assert!(validate(&cfg).is_ok());
     }
 
-    /// 抽卡面校验(文档 24 章 R2):base_rate 必须在 (0, 1](≤ 0 永不终止、
-    /// > 1 概率非法);pity_soft_step 非负有限;gacha 缺省(None)不进 canonical JSON。
+    /// Gacha-section validation (doc ch. 24 R2): base_rate must lie in (0, 1]
+    /// (≤ 0 never terminates, > 1 is an illegal probability); pity_soft_step
+    /// non-negative finite; gacha absent by default (None) does not enter
+    /// canonical JSON.
     #[test]
     fn validate_gacha_section() {
         fn gacha(base_rate: f64, pity_soft_step: f64) -> SimConfig {
@@ -435,37 +466,43 @@ mod tests {
             }
         }
 
-        // base_rate 越界:0 / 负数 / > 1 / NaN 逐项报错
+        // base_rate out of range: 0 / negative / > 1 / NaN each error
         for br in [0.0, -0.5, 1.5, f64::NAN] {
             let msg = validate(&gacha(br, 0.0)).unwrap_err().to_string();
             assert!(msg.contains("base_rate"), "{msg}");
         }
-        // ST-AUD-03:base_rate 低于下限(如 1e-300)不再放行——期望 1e300 抽
-        // 的实质死循环,必须显式拒绝。
+        // ST-AUD-03: base_rate below the floor (e.g. 1e-300) is no longer
+        // allowed through — an effective infinite loop expecting 1e300 pulls
+        // must be rejected explicitly.
         for br in [MIN_GACHA_BASE_RATE * 0.5, 1e-300] {
             let msg = validate(&gacha(br, 0.0)).unwrap_err().to_string();
             assert!(msg.contains("base_rate"), "{msg}");
         }
-        // ST-AUD-03:pity_hard 超过会话最大抽数拒绝(防御纵深)。
+        // ST-AUD-03: pity_hard above the per-session pull cap is rejected
+        // (defense in depth).
         let mut cfg = gacha(0.02, 0.0);
         cfg.gacha.as_mut().unwrap().pity_hard = MAX_GACHA_PULLS + 1;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("pity_hard"), "{msg}");
-        // pity_soft_step 非负有限
+        // pity_soft_step non-negative finite
         for step in [-0.01, f64::NAN] {
             let msg = validate(&gacha(0.02, step)).unwrap_err().to_string();
             assert!(msg.contains("pity_soft_step"), "{msg}");
         }
-        // 合法配置通过:纯硬保底 / 软硬混合 / 无保底(步长 0)
+        // Legal configs pass: pure hard pity / soft-hard mix / no pity (step 0)
         assert!(validate(&gacha(0.02, 0.0)).is_ok());
         assert!(validate(&gacha(1.0, 0.1)).is_ok());
-        // gacha = None 缺省不进 canonical JSON(训练字段先例)
+        // gacha = None by default does not enter canonical JSON (training-field
+        // precedent)
         assert!(SimConfig::default().gacha.is_none());
     }
 
-    /// 审核发现 2026-11-04:`has_gold_reward` 须只计入 `on_victory` 指名表
-    /// 的金币奖励——掉落仅从该表抽取,金币放在非胜利表(从未抽取)不是可测
-    /// 口径,纯结构零不得冒充实测值;奖励名含点(如 `gold.pouch`)也须能识别。
+    /// Audit finding 2026-11-04: `has_gold_reward` must count only gold
+    /// rewards in the table named by `on_victory` — loot draws only from that
+    /// table; gold placed in a non-victory table (never drawn) is not a
+    /// measurable convention, and structurally-zero must not masquerade as a
+    /// measured value; reward names containing dots (e.g. `gold.pouch`) must
+    /// also be recognized.
     #[test]
     fn has_gold_reward_only_counts_on_victory_table() {
         use std::collections::BTreeMap;
@@ -486,7 +523,7 @@ mod tests {
             LootTableConfig { weights }
         }
 
-        // 金币奖励只在 on_victory 表 → 可测
+        // Gold reward only in the on_victory table → measurable
         let mut tables = BTreeMap::new();
         tables.insert(
             "chest".to_string(),
@@ -500,7 +537,8 @@ mod tests {
             "on_victory 表的金币奖励(名含点)应可测"
         );
 
-        // 金币奖励挂权重 0 条目(恒不可抽):可测口径不成立(2026-11-05)
+        // Gold reward on a weight-0 entry (never drawable): the measurable
+        // convention does not hold (2026-11-05)
         let mut tables = BTreeMap::new();
         tables.insert(
             "chest".to_string(),
@@ -515,7 +553,8 @@ mod tests {
             "金币奖励挂权重 0 条目(不可抽)不得判可测"
         );
 
-        // 金币奖励只放在非 on_victory 表(从未抽取)→ 不可测
+        // Gold reward only in a non-on_victory table (never drawn) → not
+        // measurable
         let mut tables = BTreeMap::new();
         tables.insert(
             "chest".to_string(),
@@ -534,7 +573,8 @@ mod tests {
             "金币奖励不在 on_victory 表 → 不可测"
         );
 
-        // on_victory 表缺失(未指向既有表)→ 不可测
+        // on_victory table missing (points at no existing table) → not
+        // measurable
         let mut tables = BTreeMap::new();
         tables.insert(
             "spare".to_string(),
@@ -546,12 +586,15 @@ mod tests {
         assert!(!cfg.has_gold_reward(), "on_victory 指向不存在的表 → 不可测");
     }
 
-    /// ST-AUD-04 / I-004:经济面 i64 符号/范围门。负或溢出量级的
-    /// `whale_gain_mult` 会经 `as u64` 回绕污染全部经济指标;负强化成本
-    /// 会把扣费变成加钱并回绕。全部返回结构化 ConfigError,不放行到仿真。
+    /// ST-AUD-04 / I-004: economy-surface i64 sign/range gates. A negative or
+    /// overflow-magnitude `whale_gain_mult` wraps through `as u64` and poisons
+    /// every economy metric; a negative upgrade cost turns deduction into
+    /// credit and wraps. All return a structured ConfigError — nothing
+    /// reaches the simulation.
     #[test]
     fn validate_economy_signed_fields_gated() {
-        // whale_gain_mult:负值 / 0 / 溢出量级均拒(正值有限才放行)
+        // whale_gain_mult: negative / 0 / overflow magnitude all rejected
+        // (only positive finite passes)
         for mult in [-1, 0, i64::MAX] {
             let cfg = SimConfig {
                 whale_gain_mult: mult,
@@ -566,8 +609,9 @@ mod tests {
         };
         assert!(validate(&cfg).is_ok(), "上界内正值应放行");
 
-        // 强化成本三件套:负值 / 0 均拒(正数才放行)。num/den=0 由旧门
-        // 「强化成本比率不能为 0」先拦,base=0 由新门拦截。
+        // Upgrade-cost trio: negative / 0 both rejected (only positive
+        // passes). num/den=0 is caught first by the old gate "the upgrade-cost
+        // ratio must not be 0"; base=0 is caught by the new gate.
         let cfg = SimConfig {
             progression: ProgressionConfig {
                 upgrade_cost_base: -1,
@@ -578,7 +622,8 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("upgrade_cost"), "{msg}");
 
-        // training 产出负值拒(与 reward_gold 同一防线口径)
+        // Negative training output rejected (same defense-line convention as
+        // reward_gold)
         for (xp, gold) in [(-1, 0), (0, -1)] {
             let cfg = SimConfig {
                 training: Some(TrainingConfig { xp, gold }),
@@ -588,17 +633,19 @@ mod tests {
             assert!(msg.contains("training"), "{xp}/{gold}: {msg}");
         }
 
-        // 默认配置仍合法
+        // Default config still legal
         assert!(validate(&SimConfig::default()).is_ok());
     }
 
-    /// ST-AUD-14 / I-014:数值槽统一有限 + 区间门。怪物/成长倍率/战斗/
-    /// 流失/分群占比/角色三维的 NaN、Inf、负值、零值、上界越界全部
-    /// 返回结构化 ConfigError,不放行到仿真(防 powi/乘积塌成 NaN/Inf
-    /// 再经 as i64 洗成有限值,或 cohort 反向/失真)。
+    /// ST-AUD-14 / I-014: unified finite + range gates for numeric slots.
+    /// NaN, Inf, negative, zero, and over-cap values of dungeon monsters /
+    /// growth multipliers / combat / churn / cohort shares / warrior stats all
+    /// return a structured ConfigError — nothing reaches the simulation
+    /// (prevents powi/products collapsing into NaN/Inf then being laundered
+    /// into finite values via as i64, or cohort inversion/distortion).
     #[test]
     fn validate_numeric_slots_unified_gates() {
-        // dungeon 怪物三维:零/负/上界越界均拒
+        // Dungeon monster stats: zero/negative/over-cap all rejected
         for v in [0, -1] {
             let cfg = SimConfig {
                 dungeon: DungeonConfig {
@@ -619,7 +666,8 @@ mod tests {
         };
         assert!(validate(&cfg).is_err(), "m_hp 上界越界应拒");
 
-        // dungeon 成长倍率:NaN / Inf / 0 / 负均拒(有限正数才放行)
+        // Dungeon growth multipliers: NaN / Inf / 0 / negative all rejected
+        // (only positive finite passes)
         for (name, v) in [
             ("tier_growth", f64::NAN),
             ("tier_growth", f64::INFINITY),
@@ -640,7 +688,7 @@ mod tests {
             assert!(validate(&cfg).is_err(), "{name}={v} 应拒");
         }
 
-        // combat.max_rounds:0 拒;churn.stall_days:0 拒
+        // combat.max_rounds: 0 rejected; churn.stall_days: 0 rejected
         let cfg = SimConfig {
             combat: CombatConfig {
                 max_rounds: 0,
@@ -660,7 +708,8 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("stall_days"), "{msg}");
 
-        // cohort_weights:负占比拒([-0.5,1.0,0.5] 原合法但分群失真)
+        // cohort_weights: negative shares rejected ([-0.5,1.0,0.5] used to be
+        // legal but distorted cohorts)
         let cfg = SimConfig {
             cohort_weights: [-0.5, 1.0, 0.5],
             ..SimConfig::default()
@@ -668,7 +717,7 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("cohort_weights"), "{msg}");
 
-        // warrior 三维:零/上界越界拒(正且有限才放行)
+        // Warrior stats: zero/over-cap rejected (only positive finite passes)
         let cfg = SimConfig {
             warrior: WarriorConfig {
                 attack: 0,
@@ -687,13 +736,14 @@ mod tests {
         };
         assert!(validate(&cfg).is_err(), "warrior hp 上界越界应拒");
 
-        // 默认配置仍合法
+        // Default config still legal
         assert!(validate(&SimConfig::default()).is_ok());
     }
 
-    /// 2026-11-06 审核发现:有限正增长率 alone 不够——`tier_growth=1e308`
-    /// 与 `tiers=64` 时 `1e308.powi(63)` 溢出为 Inf,怪物三维经 `as i64`
-    /// 饱和为 `i64::MAX`。必须按最高层派生值拒载。
+    /// 2026-11-06 audit finding: a finite positive growth rate alone is not
+    /// enough — with `tier_growth=1e308` and `tiers=64`, `1e308.powi(63)`
+    /// overflows to Inf and the monster stats saturate to `i64::MAX` via
+    /// `as i64`. Must reject on the top tier's derived value.
     #[test]
     fn validate_tier_growth_derived_overflow() {
         let cfg = SimConfig {
@@ -707,7 +757,8 @@ mod tests {
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("tier_growth^63"), "{msg}");
 
-        // 增长率有限但派生值刚过经济上界也拒
+        // Finite growth rate but the derived value just past the economy cap
+        // is also rejected
         let cfg = SimConfig {
             dungeon: DungeonConfig {
                 tiers: 64,
@@ -719,7 +770,8 @@ mod tests {
         };
         assert!(validate(&cfg).is_err());
 
-        // reward 面同口径:增长派生值溢出拒
+        // Same convention on the reward surface: overflowed growth-derived
+        // value rejected
         let cfg = SimConfig {
             dungeon: DungeonConfig {
                 tiers: 64,
@@ -732,63 +784,75 @@ mod tests {
         assert!(validate(&cfg).is_err());
     }
 
-    /// 2026-11-07 复审整改:目标守卫分支化,各分支给出可证明的 ≤ e^{-100}
-    /// 触限界——有硬保底按确定 5★ 数(定轨必触发或直中尾部界),无硬保底
-    /// 无定轨按乘积(μ·f),无硬保底有定轨按 Chernoff(μ ≥ max(2(g+1), 800),
-    /// 期望不是确定下界,上轮 1/g 口径的边界反例已封堵)。
+    /// 2026-11-07 re-review remediation: the target guard is branched, each
+    /// branch giving a provable ≤ e^{-100} cap-arrival bound — with hard pity
+    /// by the deterministic 5★ count (guaranteed featured trigger or the
+    /// direct-hit tail bound), without hard pity and no featured path by the
+    /// product (μ·f), without hard pity with the featured path by Chernoff
+    /// (μ ≥ max(2(g+1), 800); the expectation is not a deterministic lower
+    /// bound, and the previous round's 1/g boundary counterexample is closed).
     #[test]
     fn validate_gacha_hard_pity_featured_bound() {
         let mut cfg = SimConfig {
             gacha: Some(Default::default()),
             ..SimConfig::default()
         };
-        // 有硬保底:pity=1 时会话 5★ 数确定 = MAX(每抽一个),直中尾部界
-        // 2e-4 × 1e6 = 200 ≥ 100:放行(base_rate 不进入该分支)。
+        // With hard pity: at pity=1 the session's 5★ count is deterministic =
+        // MAX (one per pull), direct-hit tail bound 2e-4 × 1e6 = 200 ≥ 100:
+        // allowed (base_rate does not enter this branch).
         cfg.gacha.as_mut().unwrap().base_rate = MIN_GACHA_BASE_RATE;
         cfg.gacha.as_mut().unwrap().featured_rate = 2e-4;
         cfg.gacha.as_mut().unwrap().pity_hard = 1;
         assert!(validate(&cfg).is_ok());
 
-        // featured_rate 再降两个量级:直中尾部界 0.1 < 100,拒绝。
+        // featured_rate down two more orders of magnitude: direct-hit tail
+        // bound 0.1 < 100, rejected.
         cfg.gacha.as_mut().unwrap().featured_rate = 1e-7;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("featured_rate"), "{msg}");
 
-        // 无硬保底无定轨:μ × f = 100 × 2e-4 = 0.02 < 100,拒绝。
+        // No hard pity, no featured path: μ × f = 100 × 2e-4 = 0.02 < 100,
+        // rejected.
         cfg.gacha.as_mut().unwrap().featured_rate = 2e-4;
         cfg.gacha.as_mut().unwrap().pity_hard = 0;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("目标命中率过低"), "{msg}");
 
-        // 第三轮审核发现的定轨绕过(base 1e-4、f 1e-6、g=1e6、无保底):
-        // μ=100 不满足 μ ≥ 2(g+1),拒绝。
+        // The featured-path bypass found in the third audit round
+        // (base 1e-4, f 1e-6, g=1e6, no pity): μ=100 fails μ ≥ 2(g+1),
+        // rejected.
         cfg.gacha.as_mut().unwrap().featured_rate = 1e-6;
         cfg.gacha.as_mut().unwrap().featured_guarantee = 1_000_000;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("目标命中率过低"), "{msg}");
 
-        // 同攻击家族配足 μ:base 0.02 → μ = 2e4,取 g=9000 时 μ ≥ 2(g+1)=1.8e4
-        // 且 μ ≥ 800,放行(溢出 ⊆ {5★ ≤ g},Chernoff 界成立)。
+        // Same attack family with μ supplied: base 0.02 → μ = 2e4; at
+        // g=9000, μ ≥ 2(g+1)=1.8e4 and μ ≥ 800 hold: allowed (overflow ⊆
+        // {5★ ≤ g}, the Chernoff bound holds).
         cfg.gacha.as_mut().unwrap().base_rate = 0.02;
         cfg.gacha.as_mut().unwrap().featured_guarantee = 9_000;
         assert!(validate(&cfg).is_ok());
 
-        // 上轮反例族(g=1、base=1e-4、f=1e-100、无保底,第三轮口径边界放行)
-        // 现被 μ ≥ 800 拒绝。
+        // The previous round's counterexample family (g=1, base=1e-4,
+        // f=1e-100, no pity — allowed by the third round's boundary) is now
+        // rejected by μ ≥ 800.
         cfg.gacha.as_mut().unwrap().base_rate = MIN_GACHA_BASE_RATE;
         cfg.gacha.as_mut().unwrap().featured_rate = 1e-100;
         cfg.gacha.as_mut().unwrap().featured_guarantee = 1;
         let msg = validate(&cfg).unwrap_err().to_string();
         assert!(msg.contains("目标命中率过低"), "{msg}");
 
-        // 但有硬保底时定轨必触发:pity=90、g=1、f=1e-100,5★ 数 11111 ≥ 2,
-        // 前 2 个 5★ 必含一次定轨命中,溢出不可能,放行。
+        // But with hard pity the featured path triggers deterministically:
+        // pity=90, g=1, f=1e-100 gives 11111 ≥ 2 five-stars; the first 2
+        // five-stars must include a featured hit, overflow impossible,
+        // allowed.
         cfg.gacha.as_mut().unwrap().pity_hard = 90;
         assert!(validate(&cfg).is_ok());
 
-        // 第五轮复审(u64 溢出边界):g = u64::MAX 时 g+1 溢出——saturating
-        // 后 g+1 = u64::MAX,N 永远小于它,走直中尾部界拒绝;两个构建档都
-        // 不得 panic。
+        // Fifth re-review round (u64 overflow boundary): at g = u64::MAX the
+        // g+1 computation overflows — after saturating, g+1 = u64::MAX and N
+        // is always smaller, so the direct-hit tail bound rejects; neither
+        // build profile may panic.
         cfg.gacha.as_mut().unwrap().featured_guarantee = u64::MAX;
         assert!(validate(&cfg).is_err());
 
@@ -797,9 +861,11 @@ mod tests {
         assert!(validate(&cfg).is_err());
     }
 
-    /// 2026-11-07 复审整改:显式层表全行给定 gold/xp 时几何回退值不被使用
-    /// (combat::monster_of 按行内显式值取数),不按派生值拒绝合法配置;
-    /// 部分行缺省时回退仍参与行为,照常校验。
+    /// 2026-11-07 re-review remediation: when every row of an explicit tier
+    /// table provides gold/xp, the geometric fallback is never used
+    /// (combat::monster_of reads each row's explicit values), so a legal
+    /// config must not be rejected on derived values; when some rows omit
+    /// them, the fallback still participates and is validated as usual.
     #[test]
     fn validate_explicit_tier_table_skips_derived_reward_check() {
         let rows = |gold: Option<i64>, xp: Option<i64>| -> Vec<TierRow> {
@@ -813,7 +879,8 @@ mod tests {
                 })
                 .collect()
         };
-        // 全行显式产出:即便增长率荒谬(回退值不被使用)也放行。
+        // All rows explicit output: even an absurd growth rate passes (the
+        // fallback is unused).
         let cfg = SimConfig {
             dungeon: DungeonConfig {
                 tiers: 64,
@@ -825,7 +892,8 @@ mod tests {
         };
         assert!(validate(&cfg).is_ok());
 
-        // 有一行缺省产出:几何回退参与行为,荒谬增长率照常拒绝。
+        // One row missing output: the geometric fallback participates, the
+        // absurd growth rate is rejected as usual.
         let mut partial = rows(Some(100), Some(50));
         partial[10].gold = None;
         let cfg = SimConfig {
@@ -841,9 +909,10 @@ mod tests {
         assert!(msg.contains("reward_gold"), "{msg}");
     }
 
-    /// 2026-11-12 审核修复批 P1:tier_table 行级战斗面校验——attack/defense
-    /// 须为正(此前仅查 hp),三键与 warrior 同面上界;行内产出 gold/xp
-    /// 非负且走经济统一上界。
+    /// 2026-11-12 audit-fix batch P1: tier_table row-level combat validation —
+    /// attack/defense must be positive (previously only hp was checked), the
+    /// three stats share the warrior's cap; row output gold/xp non-negative
+    /// and under the unified economy cap.
     #[test]
     fn validate_tier_table_row_bounds() {
         let row =
@@ -891,7 +960,7 @@ mod tests {
             .to_string();
         assert!(msg.contains("xp"), "{msg}");
 
-        // 边界值放行:三键恰在上界、产出为零
+        // Boundary values pass: the three stats exactly at the cap, output zero
         let ok = cfg(vec![row(
             MAX_ECONOMY_VALUE,
             MAX_ECONOMY_VALUE,
@@ -902,9 +971,10 @@ mod tests {
         assert!(validate(&ok).is_ok());
     }
 
-    /// 2026-11-12 审核修复批 P1:sessions_int 上界——players × days 预算
-    /// 不约束每人每日工作量,巨值会话数(合法 u32)实质死循环且战斗键
-    /// `battle_index × 64` 回绕破坏 CRN。
+    /// 2026-11-12 audit-fix batch P1: sessions_int upper bound — the players ×
+    /// days budget does not constrain per-player per-day workload; a huge
+    /// session count (a legal u32) is an effective infinite loop and the
+    /// battle key `battle_index × 64` would wrap, breaking CRN.
     #[test]
     fn validate_sessions_int_upper_bound() {
         let mut cfg = SimConfig::default();
@@ -916,8 +986,9 @@ mod tests {
         assert!(validate(&cfg).is_ok());
     }
 
-    /// 2026-11-06 审核发现:分群权重和必须归一。`[0.5,0.5,0.5]` 和 1.5
-    /// 会让 whale 桶恒空;和 < 1 时尾段无人。显式要求和 = 1。
+    /// 2026-11-06 audit finding: cohort weights must sum to one. `[0.5,0.5,0.5]`
+    /// sums to 1.5 and leaves the whale bucket permanently empty; a sum < 1
+    /// strands the tail segment. The sum is explicitly required to equal 1.
     #[test]
     fn validate_cohort_weights_normalized() {
         let cfg = SimConfig {
@@ -933,7 +1004,7 @@ mod tests {
         };
         assert!(validate(&cfg).is_err());
 
-        // 默认 [0.60, 0.30, 0.10] 精确归一,放行
+        // Default [0.60, 0.30, 0.10] sums exactly to one, allowed
         assert!(validate(&SimConfig::default()).is_ok());
     }
 }

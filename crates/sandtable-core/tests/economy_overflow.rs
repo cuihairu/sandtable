@@ -1,16 +1,21 @@
-//! ST-AUD-15 / I-015:合法配置的运算结果溢出。入口值各有上界门,但乘法
-//! 合成结果不在门内:实测(2026-11-09,debug 构建)鲸鱼倍率与掉落
-//! `rate_mult` 组合下 `sim.rs` 两处 panic("attempt to multiply with
-//! overflow")。修复后产出乘法、经济累计全部饱和:不 panic、不回绕,
-//! 饱和值如实入账(发布构建同语义,不依赖 overflow-checks)。
+//! ST-AUD-15 / I-015: arithmetic-result overflow under legal configs. Entry
+//! values each have an upper-bound gate, but multiplied composite results are
+//! not inside any gate: measured (2026-11-09, debug build) two panics in
+//! `sim.rs` ("attempt to multiply with overflow") under the whale multiplier ×
+//! loot `rate_mult` combination. After the fix, output multiplication and
+//! economic accumulation all saturate: no panic, no wraparound, saturated
+//! values booked as-is (release builds share the semantics, not relying on
+//! overflow-checks).
 
 use sandtable_core::config::{
     LootConfig, LootReward, LootTableConfig, SimConfig, WarriorConfig, MAX_ECONOMY_VALUE,
 };
 use std::collections::BTreeMap;
 
-/// 全鲸鱼 + 必胜配置:鲸鱼倍率(mult)与战斗产出路径都被踩到。
-/// 缺省攻击打不穿 m_defense(战败 → gold=0 乘不出溢出),拉满攻击保证胜利。
+/// All-whale + guaranteed-win config: both the whale multiplier (mult) and
+/// the battle output path are exercised.
+/// Default attack cannot pierce m_defense (loss → gold=0, so no overflow from
+/// multiplication); maxing attack guarantees victory.
 fn whale_cfg() -> SimConfig {
     let base = SimConfig::default();
     let mut cfg = SimConfig {
@@ -31,9 +36,12 @@ fn whale_cfg() -> SimConfig {
     cfg
 }
 
-/// 战斗产出 × 鲸鱼倍率:两个因子都合法(= MAX_ECONOMY_VALUE 边界),
-/// 乘积 1e30 > i64::MAX。修复前 debug 构建在 `out.gold × mult` panic;
-/// 修复后单场产出饱和,总量为正且不回绕。
+/// Battle output × whale multiplier: both factors are legal (at the
+/// MAX_ECONOMY_VALUE boundary),
+/// product 1e30 > i64::MAX. Before the fix the debug build panicked at
+/// `out.gold × mult`;
+/// after the fix the per-battle output saturates and the total stays positive
+/// without wraparound.
 #[test]
 fn battle_gold_times_whale_mult_saturates() {
     let mut cfg = whale_cfg();
@@ -44,9 +52,11 @@ fn battle_gold_times_whale_mult_saturates() {
     assert!(m.churn_rate_total.is_finite(), "指标应有限");
 }
 
-/// 掉落 rate_mult 无上界门(只查有限正数):1e300 × gold → inf →
-/// 饱和转 i64::MAX → 再乘鲸鱼倍率。修复前 debug 构建在掉落 `× mult` panic;
-/// 修复后饱和入账,掉落切片仍是有限值。
+/// Loot rate_mult has no upper-bound gate (only checks finite positive):
+/// 1e300 × gold → inf → saturated to i64::MAX → multiplied by the whale
+/// multiplier again. Before the fix the debug build panicked at loot `× mult`;
+/// after the fix the value saturates into the books and the loot slice stays
+/// finite.
 #[test]
 fn loot_rate_mult_saturation_does_not_panic() {
     let mut cfg = whale_cfg();
@@ -68,10 +78,11 @@ fn loot_rate_mult_saturation_does_not_panic() {
     assert!(m.gold_earned_total > 0, "全额产出应入账");
 }
 
-/// 练级产出 × 鲸鱼倍率:金币路径 1e15 × 1e6 = 1e21 > i64::MAX(修复前
-/// debug 构建在 `t.gold × mult` panic),经验路径取小值——i64::MAX 级经验
-/// 会让升级循环跑 ~1e9 级(分钟级耗时),经验预算饱和改由 progression
-/// 单元测试直接证明。
+/// Training output × whale multiplier: the gold path 1e15 × 1e6 = 1e21 >
+/// i64::MAX (before the fix the debug build panicked at `t.gold × mult`);
+/// the xp path takes small values — i64::MAX-scale xp would run the level-up
+/// loop ~1e9 times (minutes of wall time), so xp-budget saturation is proven
+/// directly by the progression unit tests instead.
 #[test]
 fn training_gain_times_whale_mult_saturates() {
     let mut cfg = whale_cfg();

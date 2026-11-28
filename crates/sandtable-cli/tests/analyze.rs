@@ -1,7 +1,9 @@
-//! `sandtable analyze` 端到端:脚本执行面(scripting-design.md §5 口径)。
-//! 四径:正常执行(打印哈希/数据路径 + 转发参数与 env)、真实
-//! pandas + DuckDB + sandtable_sim 绑定通道、只读数据路径被改动即失败、
-//! 超时杀进程组退出码 124。本机无解释器时跳过(不硬失败)。
+//! `sandtable analyze` end-to-end: the script execution surface
+//! (scripting-design.md §5 convention). Four paths: normal execution
+//! (prints hash / data path + forwards args and env), the real pandas +
+//! DuckDB + sandtable_sim binding channel, failure when the read-only data
+//! path is modified, and timeout killing the process group with exit code
+//! 124. Skipped (not a hard failure) when the machine has no interpreter.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +24,7 @@ fn bin(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-/// 找一个可用的解释器;都没有就返回 None(测试跳过)。
+/// Find an available interpreter; return None (test skipped) if none exists.
 fn python() -> Option<&'static str> {
     ["python3", "python"]
         .into_iter()
@@ -89,8 +91,9 @@ fn analyze_runs_and_prints_policy_header() {
 
 #[test]
 fn analyze_runs_python_bindings_with_pandas_and_duckdb() {
-    // 本机可能缺 pandas / duckdb / sandtable_sim(pyo3 wheel);缺件即跳过,
-    // 不把「绑定通道未安装」当作失败(同 python() 缺解释器跳过的先例)。
+    // The local machine may lack pandas / duckdb / sandtable_sim (pyo3 wheel);
+    // skip when any is missing — a missing binding channel is not a failure
+    // (same precedent as python() skipping on a missing interpreter).
     let modules = ["pandas", "duckdb", "sandtable_sim"];
     let Some(py) = ["python3", "python", "/usr/bin/python3"]
         .into_iter()

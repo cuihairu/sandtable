@@ -1,16 +1,22 @@
-//! 生成物新鲜度守卫(巡检 FIRE1015R3 连续推进项)。
+//! Artifact-freshness guard (continual-advance item of patrol FIRE1015R3).
 //!
-//! `docs/assets/systems/system-graph.svg` 与 `docs/assets/formulas/*.svg` 都是
-//! 程序生成产物,但「程序生成」只保证**生成器**与实况同源,不保证**提交进仓的
-//! 那一份**被重新生成过:加了 System / 改了订阅矩阵却忘了跑 example,图会静默
-//! 过期,而 04 章仍写着「与代码同源」。本测试把这条缝隙变成 CI 红。
+//! `docs/assets/systems/system-graph.svg` and `docs/assets/formulas/*.svg` are
+//! program-generated artifacts, but "program-generated" only guarantees the
+//! **generator** matches reality, not that **the copy committed to the repo**
+//! was regenerated: add a System or change the subscription matrix and forget
+//! to run the example, and the graph silently goes stale while ch. 04 still
+//! says it is code-derived. This test turns that gap into a CI red.
 //!
-//! 覆盖面的诚实边界:系统图能逐边反解(布局行栅格 → 事件/系统行号),故断言的是
-//! **完整订阅矩阵**;公式曲线图的坐标映射逻辑只存在于 example 内,此处不复制一份
-//! 反解实现(两份实现必然互相漂移),它的新鲜度仍靠生成器 panic + 人工重绘。
+//! Honest boundary of coverage: the system graph is edge-by-edge invertible
+//! (the layout row grid → event/system row numbers), so the assertion covers
+//! the **full subscription matrix**; the formula-curve graphs' coordinate
+//! mapping logic lives only inside the example, so no reverse-inversion
+//! implementation is copied here (the two would drift into each other), and
+//! their freshness still rests on generator panics + manual redrawing.
 //!
-//! 失效时的修法(不是修测试):重跑
-//! `cargo run -p sandtable-core --example system_graph` 并把产物一并提交。
+//! Fix when it fails (not fixing the test): rerun
+//! `cargo run -p sandtable-core --example system_graph` and commit the
+//! regenerated artifacts alongside.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -18,8 +24,10 @@ use std::path::PathBuf;
 use sandtable_core::config::SimConfig;
 use sandtable_core::sim::system_registry;
 
-/// 布局常量与 `examples/system_graph.rs` 同源;两边任一改动即失配,
-/// 此时本测试报的仍是真问题(该重跑 example),故不在此做自动同步。
+/// Layout constants share provenance with `examples/system_graph.rs`; any
+/// change on either side breaks the match,
+/// and the test still reports a real problem then (the example needs a
+/// rerun), so no auto-sync is done here.
 const TOP: f32 = 104.0;
 const BOX_H: f32 = 46.0;
 const ROW_PITCH: f32 = 64.0;
@@ -33,7 +41,8 @@ fn svg() -> String {
         .expect("系统图产物缺失:跑 cargo run -p sandtable-core --example system_graph")
 }
 
-/// 事件登记序 = example 的取法(按注册序取并集、保序);行号反解依赖同一顺序。
+/// Event registration order = the example's method (registration-order union,
+/// order preserved); row-number inversion relies on the same order.
 fn live_dispatcher() -> (Vec<String>, Vec<(String, Vec<String>)>) {
     let reg: Vec<(String, Vec<String>)> = system_registry(&SimConfig::default(), 0)
         .into_iter()
@@ -50,7 +59,8 @@ fn live_dispatcher() -> (Vec<String>, Vec<(String, Vec<String>)>) {
     (events, reg)
 }
 
-/// 边的 y 坐标落在行栅格上,y 反解出行号;偏出栅格即布局变了(真问题)。
+/// Edge y coordinates land on the row grid; y inverts to a row number. Falling
+/// off the grid means the layout changed (a real problem).
 fn row_of(y: f32) -> usize {
     let off = y - (TOP + BOX_H / 2.0);
     let idx = (off / ROW_PITCH).round();
@@ -75,7 +85,8 @@ fn attr(tag: &str, name: &str) -> f32 {
         .unwrap_or_else(|e| panic!("{name} 解析失败:{e}"))
 }
 
-/// (事件行号, 系统行号) 边集;顺序不保证(set 语义)。
+/// Edge set of (event row, system row); order is not guaranteed (set
+/// semantics).
 fn edges(svg: &str) -> Vec<(usize, usize)> {
     svg.split("<line ")
         .skip(1)
@@ -130,9 +141,10 @@ fn committed_system_graph_matches_live_dispatcher() {
     );
 }
 
-/// 底部注记里的模块名必须真实存在——注记本身是人工核过的(sim.rs 内
-/// `impl System ... for <系统>` 分段统计 `systems::` 调用),此处只兜住
-/// 「注记引用的模块被改名/删除」这一类漂移。
+/// Module names in the footer annotation must really exist — the annotation
+/// itself is manually verified (in sim.rs, the `impl System ... for <system>`
+/// sections are counted against `systems::` calls); this only guards the
+/// "module named in the annotation was renamed/deleted" class of drift.
 #[test]
 fn footer_annotation_names_real_modules() {
     let svg = svg();

@@ -1,12 +1,17 @@
-//! 仿真配置(文档 03/07 章:Model 与 Scenario 分离,YAML 面见 [`crate::scenario`])。
+//! Simulation config (doc ch. 03/07: Model and Scenario are separated; the
+//! YAML surface lives in [`crate::scenario`]).
 //!
-//! 部分覆盖语义:各配置节容器级 `#[serde(default)]`,缺省字段回退到本结构体
-//! 的 `Default`(领域默认值,非零值);因此默认值集中在各 `impl Default`,
-//! YAML 省略任何节 / 字段都得到一致的领域默认。
+//! Partial-override semantics: each config section has container-level
+//! `#[serde(default)]`, and missing fields fall back to that struct's
+//! `Default` (domain defaults, non-zero values); defaults are therefore
+//! centralized in each `impl Default`, and any section / field omitted from
+//! YAML still yields consistent domain defaults.
 //!
-//! 模块按域拆分:limits(分群与共享上界)/ combat / loot / gacha / behavior /
-//! progression / validate(逐域校验);本文件只留编译产物 SimConfig 与
-//! config_hash。全部公开类型经此处 `pub use` 再导出,`core::config::*` 路径不变。
+//! Modules are split by domain: limits (cohorts and shared caps) / combat /
+//! loot / gacha / behavior / progression / validate (per-domain validation);
+//! this file keeps only the compiled artifact SimConfig and config_hash. All
+//! public types are re-exported through here via `pub use`, keeping the
+//! `core::config::*` paths unchanged.
 
 mod behavior;
 mod combat;
@@ -34,34 +39,38 @@ pub use validate::validate;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// 仿真配置(内部编译产物)。YAML 的 scenario / model 两节都映射到这里。
+/// Simulation config (internal compiled artifact). Both the scenario and
+/// model sections of YAML map here.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SimConfig {
-    // —— scenario 节(文档 03 章:实验环境)——
+    // ---- scenario section (doc ch. 03: experiment environment) ----
     pub players: u32,
     pub days: u32,
-    /// 基础种子(第 r 个 replicate 的种子 = base_seed + r)
+    /// Base seed (seed of replicate r = base_seed + r)
     pub base_seed: u64,
-    /// 分群占比(依次 casual/core/whale;由 population_mix 而来)
+    /// Cohort weights (casual/core/whale in order; derived from
+    /// population_mix)
     pub cohort_weights: [f64; COHORT_COUNT],
-    // —— model 节(文档 03 章:游戏本身)——
+    // ---- model section (doc ch. 03: the game itself) ----
     pub warrior: WarriorConfig,
-    /// Whale 成长倍率(金币 / 经验获取 ×N);无付费语义(文档 13 章)
+    /// Whale growth multiplier (gold / xp gain ×N); no monetization
+    /// semantics (doc ch. 13)
     pub whale_gain_mult: i64,
     pub combat: CombatConfig,
     pub dungeon: DungeonConfig,
     pub behavior: BehaviorConfig,
-    /// 练级产出面(缺省 None = 无练级环)
+    /// Training payout surface (default None = no training loop)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub training: Option<TrainingConfig>,
     pub progression: ProgressionConfig,
     pub formulas: FormulaConfig,
     pub churn: ChurnConfig,
-    /// 掉落加权表(文档 24 章 R1;缺省 None = 未配置掉落表)
+    /// Loot weighted tables (doc ch. 24 R1; default None = no loot table
+    /// configured)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loot: Option<LootConfig>,
-    /// 抽卡保底(文档 24 章 R2;缺省 None = 无抽卡系统)
+    /// Gacha pity (doc ch. 24 R2; default None = no gacha system)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gacha: Option<GachaConfig>,
 }
@@ -88,9 +97,11 @@ impl Default for SimConfig {
     }
 }
 
-/// 规范化 config_hash:serde 序列化字段序稳定 → SHA-256 hex。
-/// 同一配置(含键序无关的语义)得到同一 hash;YAML 键序 / 注释差异在
-/// 反序列化为结构体时被消除(文档 07 章)。
+/// Canonicalized config_hash: serde's stable field ordering in the
+/// serialized form → SHA-256 hex. The same config (including key-order-
+/// independent semantics) yields the same hash; YAML key-order / comment
+/// differences are eliminated when deserializing into the struct
+/// (doc ch. 07).
 pub fn config_hash(cfg: &SimConfig) -> String {
     let json = serde_json::to_string(cfg).expect("SimConfig 序列化不会失败");
     let digest = Sha256::digest(json.as_bytes());
@@ -101,7 +112,7 @@ pub fn config_hash(cfg: &SimConfig) -> String {
     hex
 }
 
-/// 第 r 个 replicate(0 起)的种子。
+/// Seed of replicate r (0-based).
 pub fn replicate_seed(base_seed: u64, replicate: u32) -> u64 {
     base_seed.wrapping_add(replicate as u64)
 }

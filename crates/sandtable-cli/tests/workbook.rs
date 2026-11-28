@@ -1,6 +1,8 @@
-//! `sandtable workbook` 端到端(文档 9 章):产物目录 → 多工作表 .xlsx。
-//! 验证部件清单与顺序、manifest 自描述(含自己与缺席记录)、表头在 r=1、
-//! 数值走真数值单元格、缺席产物不出空表、同输入字节一致。
+//! `sandtable workbook` end to end (doc ch. 9): artifact dir → multi-sheet
+//! .xlsx. Checks the part list and order, manifest self-description
+//! (including itself and absent artifacts), headers at r=1, numeric values
+//! in true number cells, absent artifacts yield no empty sheets, same input
+//! gives identical bytes.
 
 use std::fs;
 use std::io::Read as _;
@@ -29,7 +31,7 @@ fn must_run(out: std::process::Output) {
     );
 }
 
-/// .xlsx 部件名(按归档内顺序)。
+/// .xlsx part names (in archive order).
 fn part_names(path: &std::path::Path) -> Vec<String> {
     let f = fs::File::open(path).unwrap();
     let mut ar = zip::ZipArchive::new(f).unwrap();
@@ -38,7 +40,7 @@ fn part_names(path: &std::path::Path) -> Vec<String> {
         .collect()
 }
 
-/// 读 .xlsx 部件文本。
+/// Read an .xlsx part's text.
 fn part_text(path: &std::path::Path, name: &str) -> String {
     let f = fs::File::open(path).unwrap();
     let mut ar = zip::ZipArchive::new(f).unwrap();
@@ -59,7 +61,8 @@ fn workbook_packages_artifacts_into_sheets() {
     )
     .unwrap();
 
-    // 1) 真产物:simulate(days.csv / report.json)+ compare(comparison.json)
+    // 1) Real artifacts: simulate (days.csv / report.json) + compare
+    //    (comparison.json)
     let sim_out = dir.join("sim");
     must_run(bin(&[
         "simulate",
@@ -79,7 +82,8 @@ fn workbook_packages_artifacts_into_sheets() {
         cmp_out.to_str().unwrap(),
     ]));
 
-    // 2) 聚合目录:params.csv + days.csv + comparison.json(candidates/summary 缺席)
+    // 2) Aggregate dir: params.csv + days.csv + comparison.json
+    //    (candidates/summary absent)
     let agg = dir.join("agg");
     fs::create_dir_all(&agg).unwrap();
     must_run(bin(&[
@@ -101,7 +105,8 @@ fn workbook_packages_artifacts_into_sheets() {
     ]));
     assert!(dst.exists());
 
-    // 3) 部件清单与顺序:4 个包层部件 + 每表一个 worksheet,编号连续
+    // 3) Part list and order: 4 package-level parts + one worksheet per
+    //    sheet, numbering contiguous
     let parts = part_names(&dst);
     let mut expected = vec![
         String::from("[Content_Types].xml"),
@@ -112,7 +117,8 @@ fn workbook_packages_artifacts_into_sheets() {
     expected.extend((1..=5).map(|i| format!("xl/worksheets/sheet{i}.xml")));
     assert_eq!(parts, expected);
 
-    // 4) workbook.xml:表名与 sheetId/rId 一一对应,顺序 = manifest 在最前
+    // 4) workbook.xml: sheet names map one-to-one to sheetId/rId, order =
+    //    manifest first
     let wb = part_text(&dst, "xl/workbook.xml");
     let names = [
         "manifest",
@@ -131,7 +137,8 @@ fn workbook_packages_artifacts_into_sheets() {
         assert!(wb.contains(&frag), "缺 {frag};workbook.xml = {wb}");
     }
 
-    // 5) manifest(sheet1):版本行、自指行、各表行、缺席行
+    // 5) manifest (sheet1): version rows, self-reference row, per-artifact
+    //    rows, absent-artifact rows
     let manifest = part_text(&dst, "xl/worksheets/sheet1.xml");
     assert!(
         manifest.contains(&format!(
@@ -166,7 +173,8 @@ fn workbook_packages_artifacts_into_sheets() {
         );
     }
 
-    // 6) parameters(sheet2):表头在 r=1,参数值为真数值单元格
+    // 6) parameters (sheet2): header at r=1, parameter values in true number
+    //    cells
     let parameters = part_text(&dst, "xl/worksheets/sheet2.xml");
     assert!(parameters.starts_with("<?xml"));
     assert!(
@@ -179,7 +187,8 @@ fn workbook_packages_artifacts_into_sheets() {
         "参数值须是真数值单元格(无 t 属性)\n{parameters}"
     );
 
-    // 7) comparison(sheet3):字段名与 comparison.json 同名,verdict 保持 JSON 形态
+    // 7) comparison (sheet3): field names match comparison.json, verdict
+    //    kept in its JSON form
     let comparison = part_text(&dst, "xl/worksheets/sheet3.xml");
     let json = fs::read_to_string(agg.join("comparison.json")).unwrap();
     let value = serde_json::from_str::<serde_json::Value>(&json).unwrap();
@@ -210,7 +219,8 @@ fn workbook_packages_artifacts_into_sheets() {
         "均值须是真数值单元格\n{comparison}"
     );
 
-    // 8) daily(sheet4):表头沿用 days.csv 的列序与列名,首列文本、末列数值
+    // 8) daily (sheet4): header reuses days.csv's column order and names,
+    //    first column text, last column numeric
     let daily = part_text(&dst, "xl/worksheets/sheet4.xml");
     let days_csv = fs::read_to_string(agg.join("days.csv")).unwrap();
     let header_line = days_csv.lines().next().unwrap();
@@ -235,14 +245,14 @@ fn workbook_packages_artifacts_into_sheets() {
         "day 列应是真数值单元格\n{daily}"
     );
 
-    // 9) metric_dictionary(sheet5):条数 = 内核字典条目
+    // 9) metric_dictionary (sheet5): row count = core dictionary entries
     let dict_sheet = part_text(&dst, "xl/worksheets/sheet5.xml");
     let expected = sandtable_core::kpi_dict::metric_definitions().len();
     let actual = dict_sheet.matches("<row r=").count() - 1;
     assert_eq!(actual, expected, "字典表行数须与内核条目一致");
     assert!(dict_sheet.contains("<t xml:space=\"preserve\">retention_d7</t>"));
 
-    // 10) 字节确定性:同一目录两次打包完全一致
+    // 10) Byte determinism: two packs of the same dir are fully identical
     let dst2 = dir.join("pkg2.xlsx");
     must_run(bin(&[
         "workbook",
@@ -288,7 +298,8 @@ fn workbook_packages_cohort_parquet() {
     let dir = temp_dir("cohort-parquet");
     fs::create_dir_all(&dir).unwrap();
 
-    // 最小真实 fixture:内核 cohort 批次写为标准的 cohort.parquet。
+    // Minimal real fixture: a core cohort batch written as a standard
+    // cohort.parquet.
     let cfg = sandtable_core::config::SimConfig {
         players: 20,
         days: 4,
@@ -310,7 +321,8 @@ fn workbook_packages_cohort_parquet() {
         dst.to_str().unwrap(),
     ]));
 
-    // 部件顺序:包层 + manifest / cohort / metric_dictionary 三张表。
+    // Part order: package level + manifest / cohort / metric_dictionary
+    // sheets.
     let parts = part_names(&dst);
     let mut expected = vec![
         String::from("[Content_Types].xml"),
@@ -340,7 +352,8 @@ fn workbook_packages_cohort_parquet() {
         "manifest 应记录 cohort.parquet 来源\n{manifest}"
     );
 
-    // Cohort 工作表:表头取 Arrow schema 列名,cohort 文本、计数/均值真数值。
+    // Cohort sheet: headers from the Arrow schema column names, cohort as
+    // text, count/means as true numbers.
     let cohort = part_text(&dst, "xl/worksheets/sheet2.xml");
     for field in [
         "cohort",

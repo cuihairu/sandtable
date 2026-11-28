@@ -1,14 +1,18 @@
-//! 性能粗粒度守卫(docs 19 章「性能守卫」,补齐计划落地):
-//! 10,000 玩家 × 30 天全流程(simulate + 导出)debug 构建时长必须低于
-//! 预算。预算取实测基线(2.4s,2026-10-15)数十倍余量——只拦数量级
-//! 退化,共享 runner 抖动不进判定。criterion 细基准未建(见该章)。
+//! Coarse-grained performance guard (docs ch. 19 "performance guard",
+//! plan follow-through landed): a full 10,000-player × 30-day run (simulate
+//! + export) must stay under the time budget in a debug build. The budget
+//! carries tens of times the margin of the measured baseline (2.4s,
+//! 2026-10-15) — it only catches order-of-magnitude regressions; shared
+//! runner jitter never enters the verdict. Fine-grained criterion benches
+//! are not built yet (see that chapter).
 
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-/// 时长预算:实测基线的约 50 倍,拦的是架构级退化不是快慢抖动。
+/// Time budget: about 50x the measured baseline — it catches
+/// architecture-level regressions, not fast/slow jitter.
 const BUDGET: Duration = Duration::from_secs(120);
 
 fn temp_dir(tag: &str) -> PathBuf {

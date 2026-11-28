@@ -1,4 +1,5 @@
-//! 寻优引擎面:optimize 主循环(进化 / Pareto)与初始种群均匀采样。
+//! Optimization engine surface: the optimize main loop (evolutionary /
+//! Pareto) and uniform sampling of the initial population.
 
 use super::fitness::{Fitness, ParetoFit};
 use super::ranking::Ranking;
@@ -10,14 +11,17 @@ use crate::sweep::{run_candidate, CandidateResult, ParamRange, SweepRng};
 use crate::Error;
 use std::collections::BTreeMap;
 
-/// 运行寻优(纯内核、单线程、逐代依赖;文档 12 章)。进化与 Pareto 共用
-/// 主循环:适应度形态、精英序、锦标赛由 [`Ranking`] 分支,采样/交叉/变异
-/// 序列两模式一致(RNG 消耗序不变)。
+/// Run the optimization (pure kernel, single-threaded, generation-by-generation
+/// dependency; doc ch. 12). Evolutionary and Pareto share the main loop:
+/// fitness shape, elite order, and tournament branch inside [`Ranking`]; the
+/// sampling/crossover/mutation sequences are identical in both modes (RNG
+/// consumption order unchanged).
 pub fn optimize(base: &SimConfig, spec: &OptimSpec) -> Result<OptimResult, Error> {
     spec.validate()?;
-    // 目标可用性兜底(审核整改 P1;加载器 scenario::load_optimize_str 已
-    // 预检,此处覆盖绕过加载器的直连调用):无值指标的目标/目标函数会
-    // 在 run_candidate 被静默跳过。
+    // Objective availability backstop (audit remediation P1; the loader
+    // scenario::load_optimize_str already pre-checks, this covers direct calls
+    // that bypass the loader): objectives/objective on metrics without values
+    // would be silently skipped in run_candidate.
     let check_metric = |m: MetricKey| -> Result<(), Error> {
         if let Some(reason) = m.unavailable_reason(base) {
             return Err(Error::Config(format!("optimize: {reason}")));
@@ -35,13 +39,14 @@ pub fn optimize(base: &SimConfig, spec: &OptimSpec) -> Result<OptimResult, Error
     }
     let eval_spec = spec.eval_spec();
 
-    // 寻优流与扫描流分立:同 base_seed 的扫描与寻优不共享采样序列
+    // The optimization stream is separate from the sweep stream: a sweep and
+    // an optimization with the same base_seed do not share sampling sequences
     let mut rng = SweepRng::new(base.base_seed ^ 0x9E37_79B9_7F4A_7C15);
     let pop_n = spec.population as usize;
     let offspring_n = pop_n - spec.elite as usize;
     let hard_total = spec.targets.len() as u32;
 
-    // 初始种群:各维 [min, max] 均匀
+    // Initial population: uniform over each dimension's [min, max]
     let mut pop: Vec<BTreeMap<String, f64>> = (0..pop_n)
         .map(|_| sample_uniform(&spec.parameters, &mut rng))
         .collect();
@@ -54,14 +59,16 @@ pub fn optimize(base: &SimConfig, spec: &OptimSpec) -> Result<OptimResult, Error
     let mut ranking = Ranking::compute(spec.mode, &results, spec);
     let mut history = vec![ranking.gen_stats(0, &results, spec, hard_total, pop_n)];
     let mut all: Vec<CandidateResult> = results.clone();
-    // evolutionary 的全历史最优逐代累积(pareto 只答末代前沿,见 final_best)
+    // evolutionary accumulates the all-history best generation by generation
+    // (pareto only answers the final front, see final_best)
     let mut best: Option<(Fitness, CandidateResult)> = None;
 
     for gen in 1..=spec.generations {
-        // 精英:适应度降序前 elite 个
+        // Elites: the top elite by descending fitness
         let elites = ranking.elite_order(spec.elite as usize);
 
-        // 子代:锦标赛(size 2)× 逐维均匀交叉 × 均匀变异
+        // Offspring: tournament (size 2) × per-dimension uniform crossover ×
+        // uniform mutation
         let mut offspring = Vec::with_capacity(offspring_n);
         while offspring.len() < offspring_n {
             let pa = ranking.tournament(&mut rng);
@@ -88,9 +95,12 @@ pub fn optimize(base: &SimConfig, spec: &OptimSpec) -> Result<OptimResult, Error
         evaluated += offspring_n;
         all.extend(off_results.iter().cloned());
 
-        // 合并:精英原样 + 子代。pop 与 results 同步换血——精英基因重新
-        // 进入交配池(修前 bug:pop 停在初始种群,第 2 代起 pop[pa] 读到
-        // 初始基因,锦标赛选中的当代个体基因被忽略,GA 退化为初始重组合)
+        // Merge: elites verbatim + offspring. pop and results swap
+        // generations in sync — elite genes re-enter the mating pool
+        // (pre-fix bug: pop stayed at the initial population, so from
+        // generation 2 on pop[pa] read the initial genes, the genes of
+        // tournament-selected current individuals were ignored, and the GA
+        // degenerated into recombination of the initial population)
         let mut next_results = Vec::with_capacity(pop_n);
         let mut next_pop = Vec::with_capacity(pop_n);
         for &e in &elites {
@@ -123,8 +133,9 @@ pub fn optimize(base: &SimConfig, spec: &OptimSpec) -> Result<OptimResult, Error
             Vec::new(),
         ),
         OptimMode::Pareto => {
-            // 末代排序无有效前沿 = 全部候选配置错误(审核整改 P2:此前
-            // expect 直接 panic;现在作为可读错误返回)
+            // A final generation with no valid front = all candidates are
+            // config errors (audit remediation P2: the previous expect panicked
+            // directly; now returned as a readable error)
             let (max_pass, front) = ranking.pareto_front().ok_or_else(|| {
                 Error::Config("寻优无有效前沿:所有候选均为配置错误,请检查参数范围与基础配置".into())
             })?;

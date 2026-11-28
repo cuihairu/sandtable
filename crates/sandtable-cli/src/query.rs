@@ -1,5 +1,6 @@
-//! DuckDB 查询面(文档 09 章红线:只读结果查询,不进仿真路径)。
-//! SQL 只读白名单 + 输入按词根注册视图 + 终端表格输出。
+//! DuckDB query surface (doc ch. 09 hard line: read-only result queries,
+//! never on the simulation path). SQL read-only whitelist + inputs
+//! registered as views by file stem + terminal table output.
 
 #[cfg(feature = "duckdb")]
 use std::path::PathBuf;
@@ -7,15 +8,19 @@ use std::path::PathBuf;
 #[cfg(feature = "duckdb")]
 use anyhow::Context;
 
-/// SQL 查询结果:(列名, 行)。
+/// SQL query result: (column names, rows).
 #[cfg(feature = "duckdb")]
 type QueryResult = (Vec<String>, Vec<Vec<String>>);
 
-/// SQL 白名单(I-010 同口径,desktop tauri 层 2026-11-05 先落地,CLI 侧补齐
-/// = ST-AUD-10 留尾闭环):仅允许只读 SELECT / WITH 查询。DuckDB 的文件表
-/// 函数(read_csv_auto / read_parquet 等)与写语句(COPY / INSERT / CREATE
-/// 等)一律拒绝——文件访问只经 `--input` 注册视图这一条路,SQL 不得自带。
-// duckdb 特性缺省时唯一消费方 run_query 不在编译面,仅单测引用 → 允许死代码
+/// SQL whitelist (same terms as I-010, landed first in the desktop tauri
+/// layer 2026-11-05, completed on the CLI side = ST-AUD-10 loose-end
+/// closeout): only read-only SELECT / WITH queries are allowed. DuckDB's
+/// file table functions (read_csv_auto / read_parquet etc.) and write
+/// statements (COPY / INSERT / CREATE etc.) are always refused — file
+/// access goes only through the `--input` view registration path; SQL may
+/// not bring its own.
+// With the duckdb feature off, the only consumer run_query is out of the
+// compile surface and only unit tests reference it → allow dead code
 #[cfg_attr(not(feature = "duckdb"), allow(dead_code))]
 fn validate_query_sql(raw: &str) -> Result<&str, String> {
     let sql = raw.trim().trim_end_matches(';').trim();
@@ -26,8 +31,10 @@ fn validate_query_sql(raw: &str) -> Result<&str, String> {
     if !(upper.starts_with("SELECT ") || upper.starts_with("WITH ")) {
         return Err("查询仅允许只读 SELECT/WITH 语句".into());
     }
-    // 文件表函数与写语句:即使语句以 SELECT 开头,内部仍可引用文件表函数
-    // (read_csv_auto / read_parquet 读任意本地路径)或借子句落盘,一律拦截。
+    // File table functions and write statements: even if the statement
+    // starts with SELECT, it can still reference file table functions
+    // internally (read_csv_auto / read_parquet read arbitrary local paths)
+    // or write to disk via clauses — all intercepted.
     for word in [
         "READ_CSV_AUTO",
         "READ_CSV",
@@ -69,7 +76,7 @@ fn validate_query_sql(raw: &str) -> Result<&str, String> {
     Ok(sql)
 }
 
-/// 词边界检查(ASCII):`SELECT` 与 `SELECTED` 不混同。
+/// Word-boundary check (ASCII): `SELECT` and `SELECTED` are not conflated.
 #[cfg_attr(not(feature = "duckdb"), allow(dead_code))]
 fn contains_word(haystack: &str, word: &str) -> bool {
     let bytes = haystack.as_bytes();
@@ -89,18 +96,21 @@ fn contains_word(haystack: &str, word: &str) -> bool {
     })
 }
 
-/// 对已落盘的结果数据集跑 SQL(文档 09 章红线:DuckDB 只读结果,
-/// 不进仿真路径)。输入按词根注册为视图:summary.csv → summary。
+/// Run SQL over result datasets on disk (doc ch. 09 hard line: DuckDB
+/// reads results read-only, never on the simulation path). Inputs are
+/// registered as views by file stem: summary.csv → summary.
 #[cfg(feature = "duckdb")]
 pub(crate) fn run_query(inputs: &[PathBuf], sql: &str) -> anyhow::Result<QueryResult> {
     use duckdb::Connection;
 
-    // I-010 同口径:先过只读白名单,再碰 DuckDB
+    // Same terms as I-010: pass the read-only whitelist before touching
+    // DuckDB
     let sql = validate_query_sql(sql).map_err(anyhow::Error::msg)?;
 
     let conn = Connection::open_in_memory().context("打开 DuckDB 内存库失败")?;
     for path in inputs {
-        // 输入路径 canonicalize 消除 .. 与符号链接,只收存在的普通文件
+        // canonicalize the input path to eliminate `..` and symlinks; only
+        // existing regular files are accepted
         let resolved = path
             .canonicalize()
             .with_context(|| format!("输入路径不可访问: {}", path.display()))?;
@@ -114,7 +124,8 @@ pub(crate) fn run_query(inputs: &[PathBuf], sql: &str) -> anyhow::Result<QueryRe
         if !is_ident(stem) {
             anyhow::bail!("视图名 {stem:?} 非法:文件名词根须为 [A-Za-z_][A-Za-z0-9_]*");
         }
-        // 路径进 DDL 字面量:单引号翻倍(视图名已在 is_ident 拦住)
+        // Path goes into a DDL literal: single quotes doubled (view names
+        // already intercepted by is_ident)
         let p = resolved.to_string_lossy().replace('\'', "''");
         let ddl = match resolved.extension().and_then(|e| e.to_str()) {
             Some("parquet") => format!("CREATE VIEW {stem} AS SELECT * FROM read_parquet('{p}')"),
@@ -124,8 +135,9 @@ pub(crate) fn run_query(inputs: &[PathBuf], sql: &str) -> anyhow::Result<QueryRe
             .with_context(|| format!("注册视图 {stem} 失败({})", path.display()))?;
     }
 
-    // 列名取自 DESCRIBE(计划期元数据,不执行查询体):prepare 阶段的
-    // C API 不暴露结果列,column_names 要执行后才可用
+    // Column names come from DESCRIBE (plan-time metadata, query body not
+    // executed): the prepare-stage C API does not expose result columns;
+    // column_names only becomes available after execution
     let mut desc = conn.prepare(&format!("DESCRIBE {sql}"))?;
     let mut dcur = desc.query([])?;
     let mut names = Vec::new();
@@ -148,7 +160,8 @@ pub(crate) fn run_query(inputs: &[PathBuf], sql: &str) -> anyhow::Result<QueryRe
     Ok((names, rows))
 }
 
-/// 视图名须是合法标识符(拼进 DDL,注入在注册处拦截)。
+/// View names must be valid identifiers (spliced into DDL; injection
+/// intercepted at registration).
 #[cfg(feature = "duckdb")]
 fn is_ident(s: &str) -> bool {
     let mut cs = s.chars();
@@ -156,7 +169,8 @@ fn is_ident(s: &str) -> bool {
         && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// 单元格转显示文本:数值/文本直转,复合类型走 Debug。
+/// Cell to display text: numbers/text convert directly; composite types go
+/// through Debug.
 #[cfg(feature = "duckdb")]
 fn cell_string(r: &duckdb::Row<'_>, i: usize) -> anyhow::Result<String> {
     use duckdb::types::ValueRef;
@@ -182,7 +196,8 @@ fn cell_string(r: &duckdb::Row<'_>, i: usize) -> anyhow::Result<String> {
     Ok(s)
 }
 
-/// 简单表格输出:按列宽对齐(终端人读,面向 stdout)。
+/// Simple table output: aligned by column width (human-readable terminal,
+/// targeting stdout).
 #[cfg(feature = "duckdb")]
 pub(crate) fn print_table((names, rows): &QueryResult) {
     if names.is_empty() {
@@ -219,8 +234,10 @@ pub(crate) fn print_table((names, rows): &QueryResult) {
 mod tests {
     use super::*;
 
-    /// I-010 同口径 · 只读白名单:文件表函数与语句内嵌写操作被词表拦下,
-    /// 错误信息点名被禁关键词;SELECTED 不误伤词边界。
+    /// Same terms as I-010 · read-only whitelist: file table functions and
+    /// write operations embedded in statements are caught by the word list,
+    /// error messages name the banned keyword; SELECTED is not a false
+    /// positive of the word boundary.
     #[test]
     fn query_rejects_file_functions_and_writes() {
         for (sql, needle) in [
@@ -257,7 +274,8 @@ mod tests {
             let err = validate_query_sql(sql).unwrap_err();
             assert!(err.contains(needle), "{sql} -> {err}");
         }
-        // 非 SELECT/WITH 前缀(COPY/INSERT/CREATE 等):前置只读门直接拒绝
+        // Non-SELECT/WITH prefixes (COPY/INSERT/CREATE etc.): refused
+        // directly by the upfront read-only gate
         for sql in [
             "COPY (SELECT * FROM t) TO '/tmp/x.csv'",
             "INSERT INTO t VALUES (1)",

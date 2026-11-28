@@ -1,57 +1,68 @@
-//! 带键随机数(文档 06 章)。
+//! Keyed randomness (doc ch. 06).
 //!
-//! 随机数不来自"逐个推进的流",按键直接派生:
+//! Random values do not come from an "individually advanced stream"; they
+//! are derived directly from a key:
 //!
 //! ```text
 //! key = (seed, actor_id, day, event_index, purpose)
 //! ```
 //!
-//! 派生是纯函数,与调用顺序无关:改参数导致某场战斗回合数变化时,后续战斗
-//! 仍用自己的 (day, 战斗序号) 键,不会错位——这是 Common Random Numbers
-//! (A/B 可比随机路径)的实现基础。
+//! Derivation is a pure function, independent of call order: when a
+//! parameter change makes some battle last a different number of rounds,
+//! later battles still use their own (day, battle index) keys and never
+//! shift — the foundation of Common Random Numbers (comparable A/B random
+//! paths).
 //!
-//! 实现为 SplitMix64 链式混合:把键的各分量依次混入,输出 u64。无共享状态,
-//! 天然并行安全,可按键局部重放。
+//! Implemented as a SplitMix64 chain of mixes: each key component is folded
+//! in turn, outputting a u64. No shared state, naturally parallel-safe,
+//! locally replayable per key.
 
 use crate::Error;
 
-/// 抽取用途,集中注册,防止同名不同义(文档 06 章禁止事项)。
+/// Draw purposes, centrally registered to prevent same-name-different-meaning
+/// collisions (doc ch. 06 forbidden list).
 ///
-/// 变体只能**追加**在末尾:新用途不得改动既有编号,否则旧键全变,
-/// 黄金快照与 A/B 可比随机路径同时失效(文档 06 / 24 章)。
+/// Variants may only be **appended** at the end: a new purpose must not
+/// change existing numbers, or every old key changes and golden snapshots
+/// and A/B comparable random paths break together (doc ch. 06 / 24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Purpose {
-    /// 行为决策:会话数、动作选择
+    /// Behavior decisions: session count, action selection
     Behavior = 0,
-    /// 战斗命中判定(玩家与怪物共用,以 event_index 区分次序)
+    /// Combat hit rolls (shared by players and monsters, ordered by
+    /// event_index)
     CombatHit = 1,
-    /// 战斗伤害浮动
+    /// Combat damage variance
     CombatDamage = 2,
-    /// 掉落:加权掉落表抽取(文档 24 章 R1)
+    /// Loot: weighted drop-table draws (doc ch. 24 R1)
     Loot = 3,
-    /// 流失判定
+    /// Churn decision
     Churn = 4,
-    /// 初始分群(仅 day=0 初始化用)
+    /// Initial cohorting (only for day=0 initialization)
     Cohort = 5,
-    /// 洗牌 / 无放回抽样(文档 24 章 R1:Fisher–Yates、局部洗牌、A-Res
-    /// 共用一条流;分布检验台的抽样流也走这里——两者都不进仿真路径,
-    /// 与仿真键空间分立)
+    /// Shuffling / sampling without replacement (doc ch. 24 R1: Fisher–
+    /// Yates, partial shuffle, and A-Res share one stream; the distribution
+    /// test bench's sampling stream also goes here — neither enters the
+    /// simulation path, kept separate from the simulation key space)
     Shuffle = 6,
-    /// 抽卡命中判定(文档 24 章 R2):保底状态机抽取。保底计数器是 actor
-    /// 确定性状态,不进键;改保底参数不挪键,CRN 成立。
+    /// Gacha hit rolls (doc ch. 24 R2): pity state-machine draws. The pity
+    /// counter is actor-deterministic state and stays out of the key;
+    /// changing pity parameters does not move keys, preserving CRN.
     Gacha = 7,
-    /// 正态抽样(文档 24 章 R3):Box–Muller,一次逻辑抽取消耗两个均匀值
-    /// (计数器 +2);改 μ/σ 只改变换不改键,双消耗键稳定。
+    /// Normal sampling (doc ch. 24 R3): Box–Muller, one logical draw
+    /// consumes two uniforms (counter +2); changing μ/σ only changes the
+    /// transform, not the key — the double-consume key stays stable.
     Normal = 8,
-    /// 抽卡「所定目标/UP 卡」判定(文档 24 章 R2,定轨层):与 5★ 命中流
-    /// ([`Purpose::Gacha`])分立,无定轨配置的 5★ 流逐字节不变(CRN 可比)。
+    /// Gacha "featured/UP card" roll (doc ch. 24 R2, rate-up layer): separate
+    /// from the 5★ hit stream ([`Purpose::Gacha`]); the 5★ stream without a
+    /// rate-up config stays byte-for-byte unchanged (CRN comparable).
     GachaFeatured = 9,
 }
 
 pub const PURPOSE_COUNT: usize = 10;
 
-/// 单个 u64 键派生:SplitMix64 终结器。
+/// Single u64 key derivation: SplitMix64 finalizer.
 fn mix(mut x: u64) -> u64 {
     x = x.wrapping_mul(0xff51afd7ed558ccd);
     x ^= x >> 33;
@@ -60,7 +71,7 @@ fn mix(mut x: u64) -> u64 {
     x
 }
 
-/// 按键派生一个 u64。纯函数。
+/// Derive one u64 from a key. Pure function.
 pub fn derive_u64(seed: u64, actor_id: u64, day: u32, event_index: u32, purpose: Purpose) -> u64 {
     let mut h = seed ^ 0x9e37_79b9_7f4a_7c15;
     h = mix(h ^ actor_id.wrapping_mul(0x100_0000_01b3));
@@ -69,14 +80,15 @@ pub fn derive_u64(seed: u64, actor_id: u64, day: u32, event_index: u32, purpose:
     h
 }
 
-/// Box–Muller 变换(纯函数,供 [`DayRng::normal`] 与测试复用):
-/// u1 定幅(半径)、u2 定向(角度),`u1 ≤ 0` 钳到 `f64::MIN_POSITIVE`。
+/// Box–Muller transform (pure function, reused by [`DayRng::normal`] and
+/// tests): u1 sets the magnitude (radius), u2 the direction (angle);
+/// `u1 ≤ 0` clamps to `f64::MIN_POSITIVE`.
 pub fn box_muller(u1: f64, u2: f64, mu: f64, sigma: f64) -> f64 {
     let u1 = u1.max(f64::MIN_POSITIVE);
     mu + sigma.abs() * (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos()
 }
 
-/// 一次抽取得到的随机值句柄,提供常用分布。
+/// Handle to one drawn random value, offering common distributions.
 #[derive(Debug, Clone, Copy)]
 pub struct Draw(u64);
 
@@ -85,12 +97,13 @@ impl Draw {
         self.0
     }
 
-    /// [0, 1) 均匀浮点(53 位精度)。
+    /// Uniform float over [0, 1) (53-bit precision).
     pub fn f64(self) -> f64 {
         (self.0 >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
 
-    /// 以概率 p 返回 true。p 越界时按截断处理(0.0 → false,≥1.0 → true)。
+    /// Return true with probability p. Out-of-range p is clamped
+    /// (0.0 → false, ≥1.0 → true).
     pub fn chance(self, p: f64) -> bool {
         if p <= 0.0 {
             false
@@ -101,7 +114,8 @@ impl Draw {
         }
     }
 
-    /// [lo, hi] 闭区间均匀整数。hi < lo 时返回 lo。
+    /// Uniform integer over the closed interval [lo, hi]. Returns lo when
+    /// hi < lo.
     pub fn range_i64(self, lo: i64, hi: i64) -> i64 {
         if hi <= lo {
             return lo;
@@ -111,25 +125,30 @@ impl Draw {
     }
 }
 
-/// 加权表(文档 24 章 R1):权重 → CDF 前缀和,**加载期编译**,运行期零字符串。
+/// Weighted table (doc ch. 24 R1): weights → CDF prefix sums, **compiled at
+/// load time**, zero strings at runtime.
 ///
-/// 抽取 = 一次 [0,1) 均匀 + CDF 二分比较,O(log n)。轮盘线性扫是朴素实现,
-/// alias method(Walker 1977;Vose 1991)为热路径优化项,仅当单日百万级引用
-/// 时启用——可读性优先。
+/// A draw = one [0,1) uniform + binary search over the CDF, O(log n). A
+/// linear roulette scan is the naive implementation; the alias method
+/// (Walker 1977; Vose 1991) is a hot-path optimization to enable only when
+/// single-day references reach the millions — readability comes first.
 ///
-/// 零权重项永不入选:严格小于比较使其不与同前缀的邻居并列。
+/// Zero-weight entries are never selected: the strict-less-than comparison
+/// keeps them from tying with neighbors sharing the same prefix.
 #[derive(Debug, Clone)]
 pub struct WeightedTable {
-    /// 项名(按输入序;YAML 侧经 BTreeMap 已保证确定序)
+    /// Entry names (input order; the YAML side already guarantees a
+    /// deterministic order via BTreeMap)
     names: Vec<String>,
-    /// CDF 前缀和,末项 = 权重总和(非递减)
+    /// CDF prefix sums; the last entry = total weight (non-decreasing)
     cums: Vec<f64>,
-    /// 权重总和
+    /// Total weight
     total: f64,
 }
 
 impl WeightedTable {
-    /// 编译权重表并校验:表非空、项名非空、权重为有限非负数、至少一项为正。
+    /// Compile and validate a weight table: non-empty table, non-empty
+    /// names, finite non-negative weights, at least one positive entry.
     pub fn from_weights(weights: &[(String, f64)]) -> Result<Self, Error> {
         if weights.is_empty() {
             return Err(Error::Config("加权表不能为空".into()));
@@ -153,8 +172,9 @@ impl WeightedTable {
         if total <= 0.0 {
             return Err(Error::Config("加权表至少一项权重为正".into()));
         }
-        // 权重和溢出为 inf 时(如两条 1e308,单项均有限合法),
-        // pick 的 target = u·inf 会使 partition_point 越界——加载期拒绝
+        // If the weight sum overflows to inf (e.g. two 1e308 entries, each
+        // individually finite and valid), pick's target = u·inf would push
+        // partition_point out of bounds — rejected at load time
         if !total.is_finite() {
             return Err(Error::Config(
                 "加权表权重总和必须为有限数(单项有限但总和溢出)".into(),
@@ -175,28 +195,34 @@ impl WeightedTable {
         self.names.is_empty()
     }
 
-    /// 项 i 的权重(由 CDF 差分得,不另存)。
+    /// Weight of entry i (derived by CDF differencing, not stored).
     pub fn weight(&self, i: usize) -> f64 {
         let s = if i == 0 { 0.0 } else { self.cums[i - 1] };
         self.cums[i] - s
     }
 
-    /// 归一化概率(分布检验的期望计数用):和为 1。
+    /// Normalized probabilities (for expected counts in distribution tests):
+    /// sums to 1.
     pub fn probabilities(&self) -> Vec<f64> {
         (0..self.names.len())
             .map(|i| self.weight(i) / self.total)
             .collect()
     }
 
-    /// 一次抽取 → 项索引。
+    /// One draw → entry index.
     ///
-    /// 越界根治(2026-11-12 审核修复批 P1):`u = 1-2^-53` 时 `fl(u·total)`
-    /// 可能恰等于 total——条件是 `total - u·total ≈ 2^-53·total` 小于半个
-    /// ULP(total),即 total 量级接近最小正规数/次正规数(1e-308、1e-323 等;
-    /// 常规量级下差值远大于半个 ULP,必舍到更小的邻近值)。此时 `cums` 末项
-    /// ≤ target 使 partition_point 取到 len(此前越界 panic)。落回最后一个正
-    /// 权重项——尾段零权重项与末项并列不可入选,正权重项加载期已保证存在。
-    /// 界内路径与既有抽取语义逐位一致。
+    /// Out-of-bounds fix at the root (2026-11-12 audit remediation P1): with
+    /// `u = 1-2^-53`, `fl(u·total)` can land exactly on total — the condition
+    /// is `total - u·total ≈ 2^-53·total` being less than half an ULP of
+    /// total, i.e. total's magnitude near the smallest normal/subnormal
+    /// (1e-308, 1e-323, etc.; at ordinary magnitudes the gap far exceeds half
+    /// an ULP and rounds to a smaller neighbor). Then the last `cums` entry
+    /// ≤ target makes partition_point return len (previously an
+    /// out-of-bounds panic). Fall back to the last positive-weight entry —
+    /// trailing zero-weight entries tie with the last and cannot be selected,
+    /// and load time already guarantees a positive-weight entry exists. The
+    /// in-bounds path stays bit-for-bit identical to the existing draw
+    /// semantics.
     pub fn pick(&self, draw: Draw) -> usize {
         let target = draw.f64() * self.total;
         let i = self.cums.partition_point(|&c| c <= target);
@@ -209,19 +235,21 @@ impl WeightedTable {
 }
 
 impl Draw {
-    /// 从加权表抽一项(消耗一次均匀)。
+    /// Draw an entry from a weighted table (consumes one uniform).
     pub fn weighted(self, table: &WeightedTable) -> usize {
         table.pick(self)
     }
 }
 
-/// 单个 actor 单天的随机数发生器。
+/// Per-actor, per-day random number generator.
 ///
-/// `draw(purpose)` 按 purpose 递增各自的 event_index;`draw_indexed(purpose, i)`
-/// 按显式序号取值、不推进计数器——战斗轮次用后者:第 k 场战斗第 r 轮的键为
-/// `battle_index * MAX_ROUND_SLOTS + r`,与前几场战斗打了多少轮无关(文档 06 章)。
+/// `draw(purpose)` advances each purpose's own event_index;
+/// `draw_indexed(purpose, i)` takes a value at an explicit index without
+/// advancing the counter — combat rounds use the latter: round r of battle
+/// k keys on `battle_index * MAX_ROUND_SLOTS + r`, independent of how many
+/// rounds earlier battles lasted (doc ch. 06).
 ///
-/// 约定:每场战斗最多 [`MAX_ROUND_SLOTS`] 轮。
+/// Convention: at most [`MAX_ROUND_SLOTS`] rounds per battle.
 pub struct DayRng {
     seed: u64,
     actor_id: u64,
@@ -229,7 +257,7 @@ pub struct DayRng {
     counters: [u32; PURPOSE_COUNT],
 }
 
-/// 每场战斗在 event_index 空间中占用的槽位数(即最大轮数)。
+/// Slots one battle occupies in the event_index space (i.e. max rounds).
 pub const MAX_ROUND_SLOTS: u32 = 32;
 
 impl DayRng {
@@ -242,14 +270,14 @@ impl DayRng {
         }
     }
 
-    /// 取该 purpose 的下一个事件序号并派生。
+    /// Take the next event index for this purpose and derive from it.
     pub fn draw(&mut self, purpose: Purpose) -> Draw {
         let idx = self.counters[purpose as usize];
         self.counters[purpose as usize] = idx.wrapping_add(1);
         self.draw_indexed(purpose, idx)
     }
 
-    /// 按显式序号派生,不推进计数器。
+    /// Derive at an explicit index without advancing the counter.
     pub fn draw_indexed(&self, purpose: Purpose, event_index: u32) -> Draw {
         Draw(derive_u64(
             self.seed,
@@ -260,31 +288,35 @@ impl DayRng {
         ))
     }
 
-    /// 便捷:按 purpose 顺序抽取并以概率 p 判定。
+    /// Convenience: draw in purpose order and decide with probability p.
     pub fn chance(&mut self, purpose: Purpose, p: f64) -> bool {
         self.draw(purpose).chance(p)
     }
 
-    /// 便捷:按 purpose 顺序抽一次加权表(文档 24 章 R1)。
+    /// Convenience: draw once from a weighted table in purpose order
+    /// (doc ch. 24 R1).
     pub fn weighted(&mut self, purpose: Purpose, table: &WeightedTable) -> usize {
         self.draw(purpose).weighted(table)
     }
 
-    /// 正态抽样(Box–Muller 1958,文档 24 章 R3):连续消耗两个带键均匀
-    /// u1, u2 → `mu + sigma·√(−2 ln u1)·cos(2π u2)`。
+    /// Normal sampling (Box–Muller 1958, doc ch. 24 R3): consumes two keyed
+    /// uniforms u1, u2 → `mu + sigma·√(−2 ln u1)·cos(2π u2)`.
     ///
-    /// 键纪律:一次逻辑抽取消耗两个均匀值、计数器 +2——改 μ/σ 只改变换
-    /// 不挪键(A/B 臂同键可比,`u1 = 0` 以 `f64::MIN_POSITIVE` 下限防御,
-    /// 概率 2⁻⁵³)。`sigma < 0` 与 `sigma` 非有限由配置层把关;此处按
-    /// `sigma.abs()` 处理,`sigma = 0` 退化为常值 mu。
+    /// Key discipline: one logical draw consumes two uniforms, counter +2 —
+    /// changing μ/σ only changes the transform, not the key (A/B arms stay
+    /// comparable on the same keys; `u1 = 0` defended with a
+    /// `f64::MIN_POSITIVE` floor, probability 2⁻⁵³). `sigma < 0` and
+    /// non-finite `sigma` are the config layer's job; this handles
+    /// `sigma.abs()`, and `sigma = 0` degenerates to the constant mu.
     pub fn normal(&mut self, purpose: Purpose, mu: f64, sigma: f64) -> f64 {
         let u1 = self.draw(purpose).f64();
         let u2 = self.draw(purpose).f64();
         box_muller(u1, u2, mu, sigma)
     }
 
-    /// 带钳位正态(文档 24 章 R3):正态无界,属性类用途必须 clamp;
-    /// 钳位是确定性后处理,不消耗额外抽取,不破坏键稳定。
+    /// Clamped normal (doc ch. 24 R3): a normal is unbounded; attribute-like
+    /// uses must clamp. Clamping is deterministic post-processing — it
+    /// consumes no extra draws and does not disturb key stability.
     pub fn normal_clamped(
         &mut self,
         purpose: Purpose,
@@ -296,8 +328,9 @@ impl DayRng {
         self.normal(purpose, mu, sigma).clamp(lo, hi)
     }
 
-    /// 取该 purpose 连续 n 次抽取并一次性推进计数器(洗牌 / 无放回抽样)。
-    /// 只动本 purpose 的计数器,其他用途的键空间不受影响。
+    /// Take n consecutive draws for this purpose, advancing the counter once
+    /// (shuffling / sampling without replacement). Only this purpose's
+    /// counter moves; other purposes' key spaces are untouched.
     pub fn draw_stream(&mut self, purpose: Purpose, n: usize) -> Vec<Draw> {
         let base = self.counters[purpose as usize];
         self.counters[purpose as usize] = base.wrapping_add(n as u32);
@@ -314,8 +347,9 @@ impl DayRng {
             .collect()
     }
 
-    /// Fisher–Yates 洗牌,O(n),消耗 n−1 次抽取(文档 24 章 R1)。
-    /// 结果依赖输入顺序——牌序即配置,键不变则洗牌不变,CRN 成立。
+    /// Fisher–Yates shuffle, O(n), consumes n−1 draws (doc ch. 24 R1).
+    /// The result depends on input order — the card order IS configuration;
+    /// same keys, same shuffle, CRN holds.
     pub fn shuffle<T>(&mut self, purpose: Purpose, xs: &mut [T]) {
         let n = xs.len();
         if n < 2 {
@@ -328,7 +362,8 @@ impl DayRng {
         }
     }
 
-    /// 无放回均匀抽样 = 局部 Fisher–Yates 前 k 位,O(k)。
+    /// Uniform sampling without replacement = partial Fisher–Yates on the
+    /// first k positions, O(k).
     pub fn sample<T: Clone>(&mut self, purpose: Purpose, xs: &[T], k: usize) -> Vec<T> {
         let m = xs.len().min(k);
         if m == 0 {
@@ -343,9 +378,10 @@ impl DayRng {
         out
     }
 
-    /// 无放回**加权**抽样:A-Res 键序法(Efraimidis & Spirakis 2006),
-    /// 每项算键 `u^(1/w)` 取前 k 大,O(n log k);一次性流式,与权重尺度无关。
-    /// 零权重项键为 0,永不入选。
+    /// **Weighted** sampling without replacement: the A-Res key method
+    /// (Efraimidis & Spirakis 2006), keying each item `u^(1/w)` and taking
+    /// the top k, O(n log k); one-shot streaming, scale-free. Zero-weight
+    /// entries key to 0 and are never selected.
     pub fn sample_weighted<T: Clone>(
         &mut self,
         purpose: Purpose,
@@ -368,7 +404,7 @@ impl DayRng {
         let mut keyed: Vec<(f64, usize)> = (0..xs.len())
             .map(|i| (draws[i].f64().powf(1.0 / table.weight(i)), i))
             .collect();
-        // 键降序;键相同取索引小者,确定性破平
+        // Keys descending; ties broken by smaller index, deterministic
         keyed.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         Ok(keyed.iter().take(k).map(|(_, i)| xs[*i].clone()).collect())
     }
@@ -379,8 +415,9 @@ mod tests {
     use super::*;
     use crate::disttest;
 
-    /// 新 purpose 只能追加,不得改动既有编号:编号一变旧键全变,
-    /// 黄金快照与 A/B 可比随机路径同时失效(文档 06 / 24 章 R1 验收项)。
+    /// New purposes may only be appended, never renumbered: once a number
+    /// changes every old key changes, breaking golden snapshots and A/B
+    /// comparable random paths together (doc ch. 06 / 24 R1 acceptance).
     #[test]
     fn purpose_ids_frozen_appending_keeps_keys() {
         let nums: [u8; PURPOSE_COUNT] = [
@@ -396,7 +433,8 @@ mod tests {
             Purpose::GachaFeatured as u8,
         ];
         assert_eq!(nums, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-        // 各 purpose 在同一键下取值互不相同(键空间正交)
+        // Each purpose takes a distinct value under the same key (orthogonal
+        // key spaces)
         let all = [
             Purpose::Behavior,
             Purpose::CombatHit,
@@ -448,8 +486,9 @@ mod tests {
         assert!(WeightedTable::from_weights(&[("a".to_string(), 0.0)]).is_err());
     }
 
-    /// 2026-11-12 审核修复批 P1:单项均有限合法但总和溢出为 inf 时,
-    /// pick 的 target = u·inf 曾使 partition_point 越界——加载期拒绝。
+    /// 2026-11-12 audit remediation P1: when each entry is finite and valid
+    /// but the sum overflows to inf, pick's target = u·inf used to push
+    /// partition_point out of bounds — rejected at load time.
     #[test]
     fn weighted_table_rejects_overflowing_total() {
         let w = vec![("a".to_string(), 1e308), ("b".to_string(), 1e308)];
@@ -457,24 +496,29 @@ mod tests {
         assert!(err.contains("总和"), "{err}");
     }
 
-    /// 越界根治的可达触发(2026-11-12 审核复核):`u = 1-2^-53` 且 total 量级
-    /// 接近最小正规数时(差值 2^-53·total 小于半个 ULP(total)),`fl(u·total)`
-    /// 恰舍入回 total,`cums` 末项 ≤ target 曾使 partition_point 取到 len
-    /// 越界 panic;现落回最后一个正权重项,尾段零权重项不入选。常规量级
-    /// (如 [1,1])仍走界内路径,抽取语义逐位不变。
+    /// Reachable trigger of the out-of-bounds fix (2026-11-12 audit
+    /// recheck): with `u = 1-2^-53` and total's magnitude near the smallest
+    /// normal (gap 2^-53·total below half an ULP of total), `fl(u·total)`
+    /// rounds back to exactly total; the last `cums` entry ≤ target used to
+    /// make partition_point return len, panicking out of bounds. Now falls
+    /// back to the last positive-weight entry; trailing zero-weight entries
+    /// stay unselected. Ordinary magnitudes (e.g. [1,1]) still take the
+    /// in-bounds path, draw semantics bit-for-bit unchanged.
     #[test]
     fn weighted_table_pick_at_upper_draw_stays_in_bounds() {
-        // total = 2e-308:f64 网格上无更小邻近值可舍入到,恰触发越界
+        // total = 2e-308: no smaller neighbor exists on the f64 grid to
+        // round down to, exactly triggering the overflow
         let t = table(&[1e-308, 1e-308]);
         assert_eq!(t.pick(Draw(u64::MAX)), 1);
         let t = table(&[1e-308, 1e-308, 0.0]);
         assert_eq!(t.pick(Draw(u64::MAX)), 1);
-        // 常规量级:界内路径,末项同样不越界
+        // Ordinary magnitudes: in-bounds path, the last entry stays in bounds
+        // too
         let t = table(&[1.0, 1.0]);
         assert_eq!(t.pick(Draw(u64::MAX)), 1);
         let t = table(&[1.0, 1.0, 0.0]);
         assert_eq!(t.pick(Draw(u64::MAX)), 1);
-        // 常规抽取路径不变:零权重项仍永不入选
+        // Ordinary draw path unchanged: zero-weight entries still never win
         let t = table(&[5.0, 0.0, 5.0]);
         for i in 0..64u32 {
             let idx = Draw(derive_u64(3, 1, 1, i, Purpose::Loot)).weighted(&t);
@@ -485,12 +529,13 @@ mod tests {
     #[test]
     fn weighted_table_edges_and_zero_weights() {
         let t = WeightedTable::from_weights(&[("a".to_string(), 1.0)]).unwrap();
-        // 单一项:任何抽取都指向它
+        // Single entry: every draw points at it
         for i in 0..64u32 {
             let d = Draw(derive_u64(1, 1, 1, i, Purpose::Loot));
             assert_eq!(d.weighted(&t), 0);
         }
-        // 零权重项永不入选(严格小于比较使其与邻居不并列)
+        // Zero-weight entries never win (strict-less-than keeps them from
+        // tying with neighbors)
         let t = WeightedTable::from_weights(&[
             ("a".to_string(), 5.0),
             ("zero".to_string(), 0.0),
@@ -502,14 +547,15 @@ mod tests {
             let d = Draw(derive_u64(9, 2, 1, i, Purpose::Loot));
             assert_ne!(d.weighted(&t), 1, "零权重项被抽中");
         }
-        // 概率和为 1
+        // Probabilities sum to 1
         let probs = t.probabilities();
         assert!((probs.iter().sum::<f64>() - 1.0).abs() < 1e-12);
     }
 
     #[test]
     fn weighted_table_10k_chi_square() {
-        // R1 验收:万次采样 χ² 全过(70/25/5 三档掉落)
+        // R1 acceptance: chi-square over a 100k-sample draw passes
+        // (70/25/5 three-tier drops)
         let t = table(&[70.0, 25.0, 5.0]);
         let mut rng = DayRng::new(42, 7, 3);
         let mut obs = [0.0f64; 3];
@@ -550,20 +596,22 @@ mod tests {
         let mut rng = DayRng::new(5, 1, 1);
         let a = rng.draw_stream(Purpose::Shuffle, 4);
         assert_eq!(a.len(), 4);
-        // 洗牌之后,Behavior 的第 0 次抽取仍是最初那次(计数器未互扰)
+        // After the shuffle, Behavior's draw 0 is still the original one
+        // (counters did not disturb each other)
         assert_eq!(
             rng.draw(Purpose::Behavior).u64(),
             derive_u64(5, 1, 1, 0, Purpose::Behavior)
         );
-        // 流内值 = 按显式序号派生(第 i 项对应 event_index = i)
+        // In-stream values = explicit-index derivation (item i ↔ event_index
+        // = i)
         let mut rng2 = DayRng::new(5, 1, 1);
         let stream = rng2.draw_stream(Purpose::Shuffle, 3);
         for (i, d) in stream.iter().enumerate() {
             assert_eq!(d.u64(), rng2.draw_indexed(Purpose::Shuffle, i as u32).u64());
         }
-        // 推进计数器后再取流,序号接着走
+        // Taking a stream after the counter advanced continues the sequence
         let mut rng3 = DayRng::new(5, 1, 1);
-        rng3.draw_stream(Purpose::Shuffle, 2); // 消耗 0,1
+        rng3.draw_stream(Purpose::Shuffle, 2); // consumes 0,1
         let c = rng3.draw_stream(Purpose::Shuffle, 2);
         assert_eq!(c[0].u64(), rng3.draw_indexed(Purpose::Shuffle, 2).u64());
         assert_eq!(c[1].u64(), rng3.draw_indexed(Purpose::Shuffle, 3).u64());
@@ -586,7 +634,7 @@ mod tests {
         let mut z = xs.to_vec();
         c.shuffle(Purpose::Shuffle, &mut z);
         assert_ne!(x, z, "换种子洗牌应不同");
-        // 单元素 / 空数组不消耗抽取
+        // Single-element / empty arrays consume no draws
         let mut rng = DayRng::new(1, 1, 1);
         let mut one = [42i32];
         rng.shuffle(Purpose::Shuffle, &mut one);
@@ -608,11 +656,11 @@ mod tests {
             a.iter().collect::<std::collections::BTreeSet<_>>().len() == 7,
             "抽样须无重复"
         );
-        // k 超过长度时按长度截断,不 panic
+        // k beyond the length truncates to the length, no panic
         let s = DayRng::new(3, 1, 1).sample(Purpose::Shuffle, &xs, 99);
         assert_eq!(s.len(), xs.len());
         assert!(s.iter().collect::<std::collections::BTreeSet<_>>().len() == xs.len());
-        // k = 0 不消耗抽取
+        // k = 0 consumes no draws
         let mut rng = DayRng::new(3, 1, 1);
         assert!(rng.sample(Purpose::Shuffle, &xs, 0).is_empty());
         assert_eq!(
@@ -623,7 +671,8 @@ mod tests {
 
     #[test]
     fn weighted_sample_without_replacement_proportional() {
-        // A-Res:权重 80/15/5 的三项,抽 1 项一万次 → a 占绝对多数
+        // A-Res: three items with weights 80/15/5, one item drawn 10k times
+        // → "a" dominates
         let xs = ["a", "b", "c"];
         let t = table(&[80.0, 15.0, 5.0]);
         let mut rng = DayRng::new(9, 1, 1);
@@ -642,7 +691,7 @@ mod tests {
             "频次 {counts:?} 偏离权重 80/15/5"
         );
 
-        // k = n 时抽全且无重复
+        // k = n draws everything, no duplicates
         let all = DayRng::new(4, 1, 1)
             .sample_weighted(Purpose::Shuffle, &xs, &t, 3)
             .unwrap();
@@ -652,7 +701,7 @@ mod tests {
             all.iter().collect::<std::collections::BTreeSet<_>>().len()
         );
 
-        // 项数与权重表不一致 → 配置错误
+        // Item count vs weight table mismatch → config error
         let mut rng = DayRng::new(4, 1, 1);
         assert!(rng
             .sample_weighted(Purpose::Shuffle, &[1i32], &t, 1)
@@ -660,7 +709,8 @@ mod tests {
             .to_string()
             .contains("不一致"));
 
-        // 万次全桶 χ² 通过(抽 1 项,期望成比例)
+        // Chi-square over all buckets passes at 10k draws (1 item drawn,
+        // proportional expectation)
         let (o, e) = disttest::merge_buckets(
             &counts.map(|c| c as f64),
             &[8000.0, 1500.0, 500.0],
@@ -688,8 +738,9 @@ mod tests {
 
     #[test]
     fn draw_order_independent() {
-        // 值由 (purpose, event_index) 决定,与调用先后无关:
-        // draw() 按序分配 0、1、2…;draw_indexed(i) 恒等于第 i 次顺序抽取
+        // Values depend on (purpose, event_index), not on call order:
+        // draw() assigns 0, 1, 2… in sequence; draw_indexed(i) always equals
+        // the i-th sequential draw
         let mut a = DayRng::new(9, 1, 1);
         let x0 = a.draw(Purpose::Behavior).u64();
         let x1 = a.draw(Purpose::Behavior).u64();
@@ -698,7 +749,7 @@ mod tests {
         let y0 = b.draw_indexed(Purpose::Behavior, 0).u64();
         assert_eq!(x0, y0);
         assert_eq!(x1, y1);
-        // 不同 purpose 的键空间互不干扰
+        // Different purposes' key spaces do not interfere
         let c1 = derive_u64(9, 1, 1, 0, Purpose::Churn);
         assert_ne!(x0, c1);
     }
@@ -708,7 +759,7 @@ mod tests {
         let mut rng = DayRng::new(9, 1, 1);
         let x = rng.draw_indexed(Purpose::CombatHit, 5);
         let _ = x;
-        let y = rng.draw(Purpose::CombatHit); // event_index 应为 0,而不是 6
+        let y = rng.draw(Purpose::CombatHit); // event_index must be 0, not 6
         let z = derive_u64(9, 1, 1, 0, Purpose::CombatHit);
         assert_eq!(y.u64(), z);
     }
@@ -720,28 +771,32 @@ mod tests {
         assert!(d.chance(1.0));
     }
 
-    /// R3 验收(文档 24 章):Box–Muller 双消耗键稳定——normal 恰消耗两个
-    /// 均匀、值 = box_muller(u1, u2);**改 μ/σ 不挪键**:A/B 臂同键下,normal
-    /// 之后的下一抽完全一致(两臂消耗了同一对均匀值)。
+    /// R3 acceptance (doc ch. 24): Box–Muller double-consume key stability —
+    /// normal consumes exactly two uniforms, value = box_muller(u1, u2);
+    /// **changing μ/σ does not move keys**: on the same keys across A/B arms,
+    /// the draw right after normal is identical (both arms consumed the same
+    /// uniform pair).
     #[test]
     fn normal_two_consumes_key_stable() {
         let mut a = DayRng::new(42, 7, 3);
         let mut b = DayRng::new(42, 7, 3);
         let na = a.normal(Purpose::Normal, 0.0, 1.0);
         let nb = b.normal(Purpose::Normal, 5.0, 2.0);
-        // 各自等于前两个均匀值的变换
+        // Each equals the transform of the first two uniforms
         let u1 = DayRng::new(42, 7, 3).draw_indexed(Purpose::Normal, 0).f64();
         let u2 = DayRng::new(42, 7, 3).draw_indexed(Purpose::Normal, 1).f64();
         assert_eq!(na, box_muller(u1, u2, 0.0, 1.0));
         assert_eq!(nb, box_muller(u1, u2, 5.0, 2.0));
-        // 改 μ/σ 后,后续抽取仍同键同值(A/B 可比不破)
+        // After changing μ/σ, later draws stay same-key same-value (A/B
+        // comparability intact)
         let na2 = a.draw(Purpose::Normal).f64();
         let nb2 = b.draw(Purpose::Normal).f64();
         assert_eq!(na2, nb2, "改 μ/σ 只改变换不挪键");
         assert_ne!(na, nb);
     }
 
-    /// sigma = 0 退化为常值;clamp 生效;负 sigma 取绝对值。
+    /// sigma = 0 degenerates to a constant; clamp applies; negative sigma
+    /// takes the absolute value.
     #[test]
     fn normal_clamp_and_degenerate() {
         let mut rng = DayRng::new(42, 7, 3);
@@ -749,7 +804,8 @@ mod tests {
         let mut rng2 = DayRng::new(42, 7, 3);
         let v = rng2.normal_clamped(Purpose::Normal, 0.0, 1.0, -0.5, 0.5);
         assert!((-0.5..=0.5).contains(&v), "钳位后应落在界内:{v}");
-        // 负 sigma 与正 sigma 同分布(取绝对值):同键同值
+        // Negative and positive sigma share the distribution (absolute
+        // value): same key, same value
         let mut rng3 = DayRng::new(42, 7, 3);
         let mut rng4 = DayRng::new(42, 7, 3);
         assert_eq!(
@@ -758,8 +814,9 @@ mod tests {
         );
     }
 
-    /// 均值/方差对齐解析解(R3 验收:CI 覆盖):10 万样本,均值容差
-    /// 4·σ/√N,方差容差 4·√(2/N) 相对偏差(χ² 分布的方差近似)。
+    /// Mean/variance against the closed form (R3 acceptance: CI coverage):
+    /// 100k samples, mean tolerance 4·σ/√N, variance relative tolerance
+    /// 4·√(2/N) (the chi-square variance approximation).
     #[test]
     fn normal_mean_variance_matches_closed_form() {
         let n = 100_000usize;
@@ -787,9 +844,9 @@ mod tests {
 
     #[test]
     fn range_inclusive() {
-        assert_eq!(Draw(0).range_i64(3, 7), 3); // 余 0 → lo
-        assert_eq!(Draw(4).range_i64(3, 7), 7); // 余 4 → hi
-        assert_eq!(Draw(5).range_i64(5, 5), 5); // 单点区间
-        assert_eq!(Draw(9).range_i64(7, 3), 7); // 退化输入(hi < lo)返回 lo
+        assert_eq!(Draw(0).range_i64(3, 7), 3); // remainder 0 → lo
+        assert_eq!(Draw(4).range_i64(3, 7), 7); // remainder 4 → hi
+        assert_eq!(Draw(5).range_i64(5, 5), 5); // single-point interval
+        assert_eq!(Draw(9).range_i64(7, 3), 7); // degenerate input (hi < lo) returns lo
     }
 }

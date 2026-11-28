@@ -1,5 +1,6 @@
-//! `sandtable scaffold` 端到端:四件套生成、生成即自检、模板可运行、
-//! 非法名与重复目录拒载。
+//! `sandtable scaffold` end-to-end: four-file set generation, generation
+//! self-check, runnable templates, and rejection of invalid names and
+//! duplicate directories.
 
 use std::fs;
 use std::process::Command;
@@ -43,20 +44,23 @@ fn scaffold_packages_four_pieces_and_runs() {
         assert!(base.join(name).is_file(), "缺四件套 {name}");
     }
 
-    // 场景模板须过内核校验(独立于生成内自检)。
+    // The scenario template must pass kernel validation (independent of the
+    // generation-time self-check).
     must_run(bin(&[
         "validate",
         base.join("scenario.yaml").to_str().unwrap(),
     ]));
 
-    // 基线参数表非空且首行为双列表头。
+    // The baseline parameter table is non-empty and its first row is a
+    // two-column header.
     let params = fs::read_to_string(base.join("params.csv")).unwrap();
     assert!(
         params.starts_with("path,value\n"),
         "基线参数表应为 path,value 表头"
     );
 
-    // 实验草稿须可真跑:3 候选单轴扫描全成功。
+    // The experiment draft must actually run: a 3-candidate single-axis sweep
+    // succeeds end to end.
     let sweep_out = dir.join("sweep");
     must_run(bin(&[
         "sweep",

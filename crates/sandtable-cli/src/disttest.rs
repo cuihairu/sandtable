@@ -1,5 +1,6 @@
-//! 分布检验子命令面(文档 24 章 R1):均匀 / 加权 / 正态 χ² 检验,
-//! 通过退出码 0,失败退出码 1,配置错误退出码 2。
+//! Distribution-testing subcommand surface (doc ch. 24 R1): uniform /
+//! weighted / normal χ² tests; pass exits 0, fail exits 1, config errors
+//! exit 2.
 
 use std::fs;
 
@@ -8,8 +9,8 @@ use anyhow::Context;
 use crate::args::DisttestAction;
 use sandtable_core as core;
 
-/// 分布检验子命令(文档 24 章 R1):均匀 / 加权 χ² 检验。
-/// 通过退出码 0,失败退出码 1,配置错误退出码 2。
+/// Distribution-testing subcommand (doc ch. 24 R1): uniform / weighted χ²
+/// tests. Pass exits 0, fail exits 1, config errors exit 2.
 pub(crate) fn run_disttest(action: &DisttestAction) -> anyhow::Result<std::process::ExitCode> {
     match action {
         DisttestAction::Uniform {
@@ -123,7 +124,8 @@ fn exit_from_p(p: f64, alpha: f64) -> std::process::ExitCode {
     }
 }
 
-/// 打印 χ² 检验结果(含 Cochran 桶合并报告),返回 p 值。
+/// Print the χ² test result (including the Cochran bucket-merging report)
+/// and return the p value.
 fn print_chi_square(label: &str, observed: &[f64], expected: &[f64], alpha: f64) -> f64 {
     println!("=== {} χ² 检验 ===", label);
     println!(

@@ -1,42 +1,56 @@
-//! 抽卡配置域(文档 24 章 R2):保底状态机参数(软 / 硬保底 + 定轨)。
+//! Gacha config domain (doc ch. 24 R2): pity state machine parameters
+//! (soft / hard pity + featured path).
 
 use serde::{Deserialize, Serialize};
 
-/// 抽卡保底配置面(文档 24 章 R2)。状态机语义:
-/// 单抽成功率 `p' = min(1, base_rate + max(0, n − pity_soft_start + 1)·pity_soft_step)`,
-/// 且 `n ≥ pity_hard > 0` 时 `p' = 1`(n = 抽数,1 起始)。
+/// Gacha pity config surface (doc ch. 24 R2). State machine semantics:
+/// the per-pull success rate is
+/// `p' = min(1, base_rate + max(0, n − pity_soft_start + 1)·pity_soft_step)`,
+/// and when `n ≥ pity_hard > 0`, `p' = 1` (n = pull number, 1-based).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GachaConfig {
-    /// 单抽基础命中率(0, 1]
+    /// Per-pull base hit rate, in (0, 1]
     pub base_rate: f64,
-    /// 硬保底:第 pity_hard 抽必中(0 = 无)
+    /// Hard pity: pull pity_hard is guaranteed to hit (0 = none)
     pub pity_hard: u64,
-    /// 软保底起点:第 1 个获得概率加成的抽数(1 起始,抽 n 增量 = max(0, n − 起点 + 1)·step;
-    /// 与官方公示「自第 N 抽起软保底」一致;pity_soft_step ≤ 0 时软保底整体不生效)
+    /// Soft pity start: the first pull number granted a probability bonus
+    /// (1-based; pull n's increment = max(0, n − start + 1)·step; matches the
+    /// official published "soft pity from pull N onward"; with
+    /// pity_soft_step ≤ 0 soft pity is entirely inactive)
     pub pity_soft_start: u64,
-    /// 起点后每抽概率增量(0 = 无软保底)
+    /// Per-pull probability increment after the start point (0 = no soft
+    /// pity)
     pub pity_soft_step: f64,
-    /// 5★ 命中时为「所定目标/UP 卡」的概率(0 = 无目标概念,如常驻池)。
-    /// - 角色池 0.5(50/50,UP 单卡);武器池 0.375(双 UP 各 37.5%,所定单武器),
-    ///   此时双 UP 合计 = 2 × featured_rate = 0.75(无 50/50);常驻池 0。
-    /// - 仅影响「命中后是否为所定目标」的分层,不改 5★ 率面(定轨不挪 CRN 键,
-    ///   同键流下 5★ 抽数分布与无定轨完全一致)。
+    /// Probability that a 5★ hit is "the chosen target / UP card"
+    /// (0 = no target concept, e.g. the standard pool).
+    /// - Character banner 0.5 (50/50, one UP card); weapon banner 0.375
+    ///   (dual UP at 37.5% each, one chosen weapon), so dual-UP total =
+    ///   2 × featured_rate = 0.75 (no 50/50); standard pool 0.
+    /// - Affects only the "hit-then-is-it-the-target" stratification, not
+    ///   the 5★ rate surface (the featured path does not move CRN keys;
+    ///   under the same key streams the 5★ pull-count distribution is
+    ///   identical to no featured path).
     #[serde(default, skip_serializing_if = "featured_rate_is_default")]
     pub featured_rate: f64,
-    /// 定轨:连续「非目标」5★ 达该次数后,下一次 5★ 必为所定目标(0 = 无定轨)。
-    /// 角色池 1(50/50 歪后必 UP);武器池 Version 5.0 起 1(此前 2,最坏 240 抽);
-    /// 常驻池 0。仅与 featured_rate > 0 一同生效。
+    /// Featured path: once this many consecutive "off-target" 5★ pulls
+    /// accumulate, the next 5★ is guaranteed to be the chosen target
+    /// (0 = no featured path). Character banner 1 (UP guaranteed after
+    /// losing the 50/50); weapon banner 1 since Version 5.0 (previously 2,
+    /// worst case 240 pulls); standard pool 0. Only takes effect together
+    /// with featured_rate > 0.
     #[serde(default, skip_serializing_if = "featured_guarantee_is_default")]
     pub featured_guarantee: u64,
 }
 
-/// featured_rate 缺省值 0.0 不进 canonical JSON(旧配置 config_hash 不变)。
+/// The featured_rate default 0.0 stays out of canonical JSON (so old
+/// configs keep their config_hash).
 fn featured_rate_is_default(v: &f64) -> bool {
     *v == 0.0
 }
 
-/// featured_guarantee 缺省值 0 不进 canonical JSON(旧配置 config_hash 不变)。
+/// The featured_guarantee default 0 stays out of canonical JSON (so old
+/// configs keep their config_hash).
 fn featured_guarantee_is_default(v: &u64) -> bool {
     *v == 0
 }

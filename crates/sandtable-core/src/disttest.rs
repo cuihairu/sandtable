@@ -1,34 +1,38 @@
-//! 分布检验(文档 24 章 R1):随机原语的测试台,**不进仿真路径**——
-//! 与 DuckDB 同纪律:事后验证,不进一次仿真运行。
+//! Distribution testing (doc ch. 24 R1): a test bench for the random
+//! primitives, **never on the simulation path** — same discipline as
+//! DuckDB: after-the-fact verification, outside any simulation run.
 //!
-//! Pearson χ² = Σ(Oᵢ−Eᵢ)²/Eᵢ,df = 独立桶数 − 1;p ≥ α 通过。
-//! 语义对照 SciPy `stats.chisquare`(非运行时依赖,口径交叉验证)。
+//! Pearson χ² = Σ(Oᵢ−Eᵢ)²/Eᵢ, df = independent buckets − 1; pass when
+//! p ≥ α. Semantics cross-checked against SciPy `stats.chisquare` (not a
+//! runtime dependency; the conventions are cross-validated).
 
 use crate::Error;
 
-/// 桶期望计数下限(Cochran 1954 经典规则):不满则先合并相邻桶,
-/// 否则 χ² 近似失真、检验无效。
+/// Lower bound on a bucket's expected count (Cochran 1954 classic rule):
+/// buckets below it are merged with neighbors first, otherwise the χ²
+/// approximation distorts and the test is invalid.
 pub const MIN_EXPECTED: f64 = 5.0;
 
-/// χ² 检验结果。
+/// χ² test result.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChiSquare {
-    /// 检验统计量 Σ(Oᵢ−Eᵢ)²/Eᵢ
+    /// Test statistic Σ(Oᵢ−Eᵢ)²/Eᵢ
     pub stat: f64,
-    /// 自由度(独立桶数 − 1)
+    /// Degrees of freedom (independent buckets − 1)
     pub df: usize,
-    /// p 值(χ² 生存函数在 stat 处的取值)
+    /// p value (χ² survival function evaluated at stat)
     pub p_value: f64,
 }
 
 impl ChiSquare {
-    /// p ≥ α 通过。
+    /// Passes when p ≥ α.
     pub fn pass(&self, alpha: f64) -> bool {
         self.p_value >= alpha
     }
 }
 
-/// Pearson χ²:observed / expected 等长、至少 2 桶、期望全为正。
+/// Pearson χ²: observed / expected equal length, at least 2 buckets, all
+/// expected counts positive.
 pub fn chi_square(observed: &[f64], expected: &[f64]) -> Result<ChiSquare, Error> {
     if observed.len() != expected.len() {
         return Err(Error::Config(format!(
@@ -40,8 +44,9 @@ pub fn chi_square(observed: &[f64], expected: &[f64]) -> Result<ChiSquare, Error
     if observed.len() < 2 {
         return Err(Error::Config("至少 2 个桶才能做 χ² 检验".into()));
     }
-    // I-033 · is_finite 一并拦 +inf:原检查 `<= 0.0 || is_nan()` 放过 +inf,
-    // stat 计算 (o-e)²/e 得 inf/inf = NaN,静默产出 NaN 统计量
+    // I-033 · is_finite also catches +inf: the old check `<= 0.0 || is_nan()`
+    // let +inf through, and the stat computation (o-e)²/e produced
+    // inf/inf = NaN, silently yielding a NaN statistic
     if expected.iter().any(|&e| !e.is_finite() || e <= 0.0) {
         return Err(Error::Config("期望计数必须为正的有限数".into()));
     }
@@ -58,10 +63,12 @@ pub fn chi_square(observed: &[f64], expected: &[f64]) -> Result<ChiSquare, Error
     })
 }
 
-/// Cochran 桶合并:期望 < min_expected 的桶并入相邻桶(I-033 注释更正:
-/// 选桶是**期望值最小优先**(`min_by` total_cmp,并列取索引小者),非从左
-/// 扫描;并入方向左优先,首桶并右),逐轮到全桶达标或不足 2 桶。合并后
-/// df 相应下降。
+/// Cochran bucket merging: buckets with expectation < min_expected are
+/// merged into a neighbor (I-033 comment correction: bucket selection is
+/// **smallest expectation first** (`min_by` total_cmp, ties to the lower
+/// index), not a left-to-right scan; merge direction prefers left, the first
+/// bucket merges right), round by round until all buckets qualify or fewer
+/// than 2 remain. df drops accordingly after merging.
 pub fn merge_buckets(
     observed: &[f64],
     expected: &[f64],
@@ -91,7 +98,8 @@ pub fn merge_buckets(
     (o, e)
 }
 
-/// χ²(df) 生存函数:P(X ≥ stat) = Q(df/2, stat/2),Q 为正则化上不完全伽马。
+/// χ²(df) survival function: P(X ≥ stat) = Q(df/2, stat/2), where Q is the
+/// regularized upper incomplete gamma.
 pub fn p_value(stat: f64, df: usize) -> f64 {
     if df == 0 {
         return f64::NAN;
@@ -102,9 +110,11 @@ pub fn p_value(stat: f64, df: usize) -> f64 {
     gammq(df as f64 / 2.0, stat / 2.0)
 }
 
-/// 标准正态 CDF Φ(x),经正则化不完全伽马在 a = ½ 处取:
-/// x ≥ 0 → ½·(1 + P(½, x²/2));x < 0 → ½·(1 − P(½, x²/2))。
-/// 复用同一段级数 / 连分数,**零新增近似**(误差同 ln Γ 量级)。
+/// Standard normal CDF Φ(x), obtained via the regularized incomplete gamma
+/// at a = ½:
+/// x ≥ 0 → ½·(1 + P(½, x²/2)); x < 0 → ½·(1 − P(½, x²/2)).
+/// Reuses the same series / continued fraction — **zero new approximations**
+/// (error on the order of the ln Γ one).
 pub fn normal_cdf(x: f64) -> f64 {
     let p = gammp(0.5, 0.5 * x * x);
     if x >= 0.0 {
@@ -114,10 +124,11 @@ pub fn normal_cdf(x: f64) -> f64 {
     }
 }
 
-/// 正态分桶(文档 24 章 R3):以 [μ − spread·σ, μ + spread·σ] 为界均分
-/// `buckets` 桶,区间外样本并入首尾桶(尾部质量进期望,不漏算);
-/// 期望计数 = n·(Φ(bᵢ) − Φ(bᵢ₋₁))。返回 (observed, expected),
-/// 按 Cochran 合并后直接喂 [`chi_square`]。
+/// Normal bucketing (doc ch. 24 R3): splits [μ − spread·σ, μ + spread·σ]
+/// evenly into `buckets` buckets; samples outside the range join the first /
+/// last bucket (tail mass goes into the expectation, nothing lost);
+/// expected count = n·(Φ(bᵢ) − Φ(bᵢ₋₁)). Returns (observed, expected),
+/// ready to feed [`chi_square`] after Cochran merging.
 pub fn normal_buckets(
     samples: &[f64],
     mu: f64,
@@ -156,14 +167,16 @@ pub fn normal_buckets(
     let mut expected: Vec<f64> = (0..buckets)
         .map(|i| n * (edges[i + 1] - edges[i]))
         .collect();
-    // 首尾桶吃进 ±∞ 尾部质量(与观测侧"区间外并入首尾桶"对齐,
-    // 期望和 = n,χ² 才无系统偏差)
+    // The first/last buckets absorb the ±∞ tail mass (aligned with the
+    // observed side's "out-of-range samples join the first/last bucket";
+    // expected sum = n, otherwise χ² carries a systematic bias)
     expected[0] = n * edges[1];
     expected[buckets - 1] = n * (1.0 - edges[buckets - 1]);
     Ok((observed, expected))
 }
 
-/// Q(a, x) = 1 − P(a, x):x < a+1 用级数(P),否则用连分数(Q)。
+/// Q(a, x) = 1 − P(a, x): series (P) for x < a+1, continued fraction (Q)
+/// otherwise.
 fn gammq(a: f64, x: f64) -> f64 {
     if x < a + 1.0 {
         1.0 - gammp(a, x)
@@ -172,7 +185,7 @@ fn gammq(a: f64, x: f64) -> f64 {
     }
 }
 
-/// P(a, x) 级数展开(收敛域 x < a+1)。
+/// Series expansion of P(a, x) (converges for x < a+1).
 fn gammp(a: f64, x: f64) -> f64 {
     if x <= 0.0 {
         return 0.0;
@@ -191,7 +204,8 @@ fn gammp(a: f64, x: f64) -> f64 {
     sum * (-x + a * x.ln() - ln_gamma(a)).exp()
 }
 
-/// Q(a, x) 连分数(Lentz 改良法,收敛域 x ≥ a+1)。
+/// Continued fraction for Q(a, x) (modified Lentz method, converges for
+/// x ≥ a+1).
 fn gammp_cf(a: f64, x: f64) -> f64 {
     const TINY: f64 = 1e-300;
     let mut b = x + 1.0 - a;
@@ -219,7 +233,8 @@ fn gammp_cf(a: f64, x: f64) -> f64 {
     h * (-x + a * x.ln() - ln_gamma(a)).exp()
 }
 
-/// ln Γ(x),x > 0.5:Lanczos g=7 近似(NR 系数,|ε| < 2×10⁻¹⁰)。
+/// ln Γ(x), x > 0.5: Lanczos g=7 approximation (NR coefficients,
+/// |ε| < 2×10⁻¹⁰).
 fn ln_gamma(x: f64) -> f64 {
     const COF: [f64; 6] = [
         76.180_091_729_471_46,
@@ -243,8 +258,9 @@ fn ln_gamma(x: f64) -> f64 {
 mod tests {
     use super::*;
 
-    /// 卡方临界值对照(标准 χ² 表):stat=3.8415/df=1 → p≈0.05;
-    /// stat=10.828/df=1 → p≈0.001。p 值口径与 scipy chisquare 一致。
+    /// Chi-square critical values against the standard χ² table:
+    /// stat=3.8415/df=1 → p≈0.05; stat=10.828/df=1 → p≈0.001. The p-value
+    /// convention matches scipy chisquare.
     #[test]
     fn p_value_against_critical_table() {
         let p1 = p_value(3.8415, 1);
@@ -257,22 +273,22 @@ mod tests {
 
     #[test]
     fn chi_square_uniform_passes_deviation_fails() {
-        // 完美均匀 → p = 1
+        // Perfectly uniform → p = 1
         let chi = chi_square(&[500.0; 4], &[500.0; 4]).unwrap();
         assert!((chi.stat - 0.0).abs() < 1e-12);
         assert_eq!(chi.df, 3);
         assert!(chi.p_value > 0.999);
-        // 轻微偏离仍通过 α=0.01
+        // Slight deviation still passes α=0.01
         let chi = chi_square(&[505.0, 495.0, 498.0, 502.0], &[500.0; 4]).unwrap();
         assert!(chi.pass(0.01), "轻偏离应过 α=0.01: p={}", chi.p_value);
-        // 严重偏离 → 失败
+        // Severe deviation → fails
         let chi = chi_square(&[800.0, 100.0, 50.0, 50.0], &[250.0; 4]).unwrap();
         assert!(!chi.pass(0.01), "重偏离应失败: p={}", chi.p_value);
     }
 
     #[test]
     fn bucket_merging_when_expected_low() {
-        // 期望 2.0(< 5)的桶与左邻合并
+        // A bucket with expectation 2.0 (< 5) merges into its left neighbor
         let (o, e) = merge_buckets(
             &[10.0, 10.0, 2.0, 20.0],
             &[10.0, 10.0, 2.0, 20.0],
@@ -284,12 +300,13 @@ mod tests {
             e.iter().all(|&v| v >= MIN_EXPECTED),
             "合并后 {e:?} 仍有桶低于阈值"
         );
-        // 全达标不合并
+        // All buckets qualify: no merging
         let (o, e) = merge_buckets(&[1.0; 5], &[5.0; 5], MIN_EXPECTED);
         assert_eq!(o.len(), 5);
         assert_eq!(o, &[1.0; 5]);
         assert_eq!(e, &[5.0; 5]);
-        // 极端:两桶都不足 → 合并到 1 桶(检验方应判样本不足)
+        // Extreme: both buckets short → merged into 1 (the caller should
+        // judge the sample insufficient)
         let (o, _e) = merge_buckets(&[3.0, 4.0], &[3.0, 4.0], MIN_EXPECTED);
         assert_eq!(o.len(), 1);
         assert_eq!(o, &[7.0]);
@@ -313,7 +330,7 @@ mod tests {
 
     #[test]
     fn uniform_10k_samples_pass() {
-        // R1 验收:万次均匀采样 χ² 全过(10 桶)
+        // R1 acceptance: 100k uniform samples pass χ² (10 buckets)
         use crate::rng::{DayRng, Purpose};
         let buckets = 10usize;
         let mut rng = DayRng::new(42, 7, 3);
@@ -331,7 +348,7 @@ mod tests {
 
     #[test]
     fn deviating_distribution_10k_fails() {
-        // 有偏采样(前 5 桶翻倍)应被 α=0.01 抓出
+        // Biased sampling (first 5 buckets doubled) should be caught at α=0.01
         use crate::rng::{DayRng, Purpose};
         let buckets = 10usize;
         let mut rng = DayRng::new(42, 7, 3);
@@ -348,8 +365,8 @@ mod tests {
         assert!(!chi.pass(0.01), "有偏分布应失败: p={}", chi.p_value);
     }
 
-    /// Φ 对照标准表:Φ(0)=0.5、Φ(1)≈0.8413、Φ(2)≈0.9772、
-    /// Φ(1.96)=0.975、Φ(−1.96)=0.025(对称)。
+    /// Φ against the standard table: Φ(0)=0.5, Φ(1)≈0.8413, Φ(2)≈0.9772,
+    /// Φ(1.96)=0.975, Φ(−1.96)=0.025 (symmetry).
     #[test]
     fn normal_cdf_against_standard_table() {
         assert_eq!(normal_cdf(0.0), 0.5);
@@ -368,7 +385,8 @@ mod tests {
         assert!((normal_cdf(-3.0) - 0.00135).abs() < 1e-5);
     }
 
-    /// 正态分桶校验:桶数、sigma、spread 非法逐项报错。
+    /// Normal bucketing validation: invalid buckets / sigma / spread each
+    /// raise their own error.
     #[test]
     fn normal_buckets_input_validation() {
         let xs = [0.0f64; 10];
@@ -377,15 +395,16 @@ mod tests {
         assert!(normal_buckets(&xs, 0.0, -1.0, 10, 3.0).is_err(), "负 sigma");
         assert!(normal_buckets(&xs, 0.0, 1.0, 10, 0.0).is_err(), "spread 0");
         assert!(normal_buckets(&xs, f64::NAN, 1.0, 10, 3.0).is_err());
-        // 合法输入:期望和 = n,观测和 = n
+        // Valid input: expected sum = n, observed sum = n
         let xs: Vec<f64> = (0..1000).map(|i| i as f64 * 0.01).collect();
         let (o, e) = normal_buckets(&xs, 5.0, 1.0, 20, 3.0).unwrap();
         assert!((o.iter().sum::<f64>() - 1000.0).abs() < 1e-9);
         assert!((e.iter().sum::<f64>() - 1000.0).abs() < 1e-9);
     }
 
-    /// R3 验收:10 万次正态采样,20 桶(±3σ)χ² 全过;区间外样本并入
-    /// 首尾桶,期望含尾部质量。
+    /// R3 acceptance: 100k normal samples, 20 buckets (±3σ), all pass χ²;
+    /// out-of-range samples join the first/last buckets, expectations carry
+    /// the tail mass.
     #[test]
     fn normal_100k_samples_pass() {
         use crate::rng::{DayRng, Purpose};
@@ -400,7 +419,8 @@ mod tests {
         assert!(chi.pass(0.01), "正态 χ² {} p={}", chi.stat, chi.p_value);
     }
 
-    /// 均匀样本喂正态期望:中心桶观测翻倍量级,α=0.01 必抓。
+    /// Uniform samples against normal expectations: center-bucket observed
+    /// counts are off by orders of magnitude; α=0.01 must catch it.
     #[test]
     fn normal_chi_square_rejects_uniform() {
         use crate::rng::{DayRng, Purpose};

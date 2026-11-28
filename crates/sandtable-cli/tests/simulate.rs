@@ -1,6 +1,7 @@
-//! simulate 参数面:replicates 下限与 MCP / wasm 同口径(退出码 2)。
-//! `--replicates 0` 此前未拦:空 Vec 后 `results[0]` 越界 panic
-//! (2026-11-12 审核修复批 P1)。
+//! simulate parameter surface: the replicates lower bound matches the MCP /
+//! wasm convention (exit code 2). `--replicates 0` was previously uncaught:
+//! an empty Vec made `results[0]` panic out of bounds (2026-11-12 audit
+//! remediation batch P1).
 
 use std::process::Command;
 

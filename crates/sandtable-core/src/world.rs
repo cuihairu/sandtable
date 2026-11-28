@@ -1,50 +1,57 @@
-//! World:运行时状态(文档 03 章)。Phase 1 内实体与状态都在这里;
-//! 与不可变配置([`crate::config::SimConfig`],Model 雏形)分离。
+//! World: runtime state (doc ch. 03). Within Phase 1 both entities and
+//! state live here; kept separate from the immutable config
+//! ([`crate::config::SimConfig`], the Model embryo).
 
 use crate::config::{Cohort, SimConfig};
 use crate::metrics::RunAggregator;
 use crate::rng::{DayRng, Purpose};
 
-/// 单个玩家实例(Actor)。
+/// A single player instance (Actor).
 #[derive(Debug, Clone)]
 pub struct Actor {
     pub id: u64,
     pub cohort: Cohort,
-    // 战斗属性
+    // Combat attributes
     pub attack: i64,
     pub defense: i64,
     pub hp: i64,
-    // 成长
+    // Progression
     pub level: u32,
     pub xp_into_level: i64,
     pub upgrades: u32,
     pub upgrade_cost_next: i64,
-    // 经济
+    // Economy
     pub gold: i64,
-    // 派生
+    // Derived
     pub power: i64,
-    // 日内与累计状态
+    // Per-day and cumulative state
     pub active: bool,
     pub churned: bool,
     pub in_day1_cohort: bool,
-    /// 连续活跃日无战力增长(停滞计数,文档 13 章流失机制)
+    /// Consecutive active days with no power growth (stall counter, doc
+    /// ch. 13 churn mechanics)
     pub idle_streak: u32,
-    /// 抽卡状态(文档 24 章 R2):距上次命中连续未中抽数(保底计数器,
-    /// actor 确定性状态、不进 RNG 键——CRN 不因保底参数漂移而挪键)
+    /// Gacha state (doc ch. 24 R2): consecutive misses since the last hit
+    /// (the pity counter; actor-deterministic state, never enters RNG keys —
+    /// CRN keys do not shift when pity parameters drift)
     pub gacha_since_hit: u64,
-    /// 累计抽数
+    /// Total pulls
     pub gacha_pulls: u64,
-    /// 累计命中数
+    /// Total hits
     pub gacha_hits: u64,
-    /// 定轨(连续非目标 5★ 计数,文档 24 章 R2):达到 featured_guarantee 后下一次
-    /// 5★ 必为所定目标;命中目标即清零。仅 featured_rate > 0 时推进(否则恒 0)。
+    /// Featured path (consecutive non-featured 5★ count, doc ch. 24 R2):
+    /// after featured_guarantee is reached the next 5★ is guaranteed to be
+    /// the chosen target; hitting the target resets it. Advances only when
+    /// featured_rate > 0 (otherwise stays 0).
     pub gacha_off_featured: u64,
 }
 
 impl Actor {
-    /// 战力合成全程饱和:入口值各有上界门,但练级增益的累加(运行时
-    /// `+= level_*_gain`)与 `attack * 2` 的合成结果不在门内,溢出会让
-    /// debug 构建 panic、release 构建回绕(ST-AUD-15)。
+    /// Power composition is saturating end to end: the input values each have
+    /// upper-bound gates, but the accumulation of level-up gains (runtime
+    /// `+= level_*_gain`) and the `attack * 2` composition result are not
+    /// inside those gates — overflow would panic debug builds and wrap
+    /// release builds (ST-AUD-15).
     pub fn power_of(attack: i64, defense: i64, hp: i64, level: u32) -> i64 {
         attack
             .saturating_mul(2)
@@ -58,20 +65,24 @@ impl Actor {
     }
 }
 
-/// 运行时世界。
+/// The runtime world.
 pub struct World {
     pub config: SimConfig,
-    /// 玩家按 id 升序存放——遍历顺序确定(文档 06 章有序容器规则)
+    /// Players stored by id ascending — traversal order is deterministic
+    /// (doc ch. 06 ordered-container rule)
     pub actors: Vec<Actor>,
-    /// 在线聚合指标(文档 05/18 章:在线聚合是内核组件,随 World 存续)
+    /// Online aggregate metrics (doc ch. 05/18: online aggregation is a
+    /// kernel component and lives as long as the World)
     pub agg: RunAggregator,
-    /// 各天期初存活数(下标 1..=days;DayOpen 记录,DayClose 消费)
+    /// Alive count at the start of each day (indices 1..=days; recorded by
+    /// DayOpen, consumed by DayClose)
     pub alive_at_start: Vec<u64>,
 }
 
 impl World {
-    /// 按种子生成玩家群体。分群用键 (seed, actor_id, 0, 0, Cohort) 派生,
-    /// 与生成顺序无关。
+    /// Generate the player population from the seed. Cohort assignment draws
+    /// from the key (seed, actor_id, 0, 0, Cohort), independent of
+    /// generation order.
     pub fn new(config: SimConfig) -> Self {
         let seed = config.base_seed;
         let [w0, w1, _] = config.cohort_weights;

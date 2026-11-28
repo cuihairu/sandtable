@@ -1,48 +1,64 @@
-//! XLSX 数据表读取(calamine;todo「Excel 导入 + 校准往返闭环」step ①)。
+//! XLSX table reading (calamine; todo "Excel import + calibration round trip",
+//! step ①).
 //!
-//! 与本 crate `workbook::read_csv` 同构的表读取层:一表一读、单行表头,
-//! 返回 (表头, 字符串行)。数值单元格渲染为最短往返数值文本(98 → "98"),
-//! 读回 `Cell::from_field` / `parse::<f64>` 得到同一个 f64——同一份数据走
-//! CSV 与 XLSX 两条入口,下游看到的字符串逐字段一致(等价性由测试锁住)。
+//! A table-reading layer isomorphic with this crate's `workbook::read_csv`:
+//! one table per read, single header row, returning (header, string rows).
+//! Numeric cells render as shortest round-trip numeric text (98 → "98");
+//! reading back via `Cell::from_field` / `parse::<f64>` yields the same f64 —
+//! the same data going through CSV and XLSX entry points is field-for-field
+//! identical in the strings downstream sees (equivalence locked by tests).
 //!
-//! 复用方:MCP `sandtable_calibrate` 的 .xlsx 观测数据入口(calibration-design
-//! 「Excel 数据源」),与工作簿「导出 → 改 → 回读」往返(文档 09 章)。
+//! Consumers: the MCP `sandtable_calibrate` .xlsx observation-data entry
+//! (calibration-design "Excel data source"), and the workbook
+//! "export → edit → read back" round trip (doc ch. 09).
 //!
-//! 红线:
-//! - 只读。这里没有任何写路径;写回(模拟用户在 Excel 里编辑)复用
-//!   `workbook` 的确定性打包,不在本模块引入第二个写端;
-//! - 错误单元格(#REF! 等)不回显单元格值,只报工作表名 + 行号 + 列标——
-//!   定位所需的最小信息(与校准层「错误不回显原始数据值」同一纪律);
-//! - 表头行默认第 1 行;`header_row` 之上的行整行跳过,不参与校验;
-//! - 字符串不做 trim:与 `workbook::read_csv` 同口径,trim 语义归调用方
-//!   (校准层对 CSV 与 XLSX 两条入口做同一套 trim);
-//! - 坐标一律按工作表绝对口径:calamine 的 `Range` 以有效区域左上角为原点
-//!   (`get` 取相对坐标),而用户的表可以把有效区域放在任意格起步(首行留空
-//!   后从 B2 开始是常见形态)。表头行号(1 基)与错误报错的行号 + 列标都按
-//!   绝对坐标换算,与 Excel 里所见一致;
-//! - 单元格预算:实际展开尺寸(有效区域起点偏移 + 区域大小)超过
-//!   [`MAX_XLSX_CELLS`] 拒绝读取。预算在稠密化之前执行:先经
-//!   `worksheet_cells_reader` 稀疏扫一遍实际非空单元格的包围盒(绝对坐标,
-//!   含起点偏移),超预算即拒,再交给 `worksheet_range` 稠密化——calamine 的
-//!   `Range::from_sparse` 会分配整个包围盒,两个相距极远的散点
-//!   (A1 + XFD1048576)会撑出 ~1.7e10 格数百 GB,下游护栏拦不住进程 OOM。
-//!   预算必须含起点偏移:单个 XFD1048576 散点的有效区域只有 1×1,展开却是
-//!   16384 × 1048576。
+//! Hard rules:
+//! - Read-only. There is no write path here; writing back (simulating a user
+//!   editing in Excel) reuses `workbook`'s deterministic packaging — no second
+//!   writer is introduced in this module;
+//! - Error cells (#REF! etc.) do not echo the cell value, only the sheet name
+//!   + row number + column letter: the minimum information needed to locate
+//!   them (the same discipline as the calibration layer's rule that errors
+//!   never echo raw data values);
+//! - The header row defaults to row 1; rows above `header_row` are skipped
+//!   entirely and do not take part in validation;
+//! - Strings are not trimmed: same contract as `workbook::read_csv`; trim
+//!   semantics belong to the caller (the calibration layer applies the same
+//!   trim to both CSV and XLSX entry points);
+//! - Coordinates are always worksheet-absolute: calamine's `Range` is
+//!   relative to the top-left of the used range (`get` takes relative
+//!   coordinates), while a user's sheet may start its used range at any cell
+//!   (a blank first row followed by B2 is common). The header row number
+//!   (1-based) and the row + column in error reports are converted to
+//!   absolute coordinates, matching what is seen in Excel;
+//! - Cell budget: an expanded size (used-range start offset + range size)
+//!   over [`MAX_XLSX_CELLS`] is refused. The budget runs before densification:
+//!   first sweep the bounding box of actually non-empty cells via
+//!   `worksheet_cells_reader` (absolute coordinates, including the start
+//!   offset), refuse if over budget, then hand off to `worksheet_range` for
+//!   densification — calamine's `Range::from_sparse` allocates the entire
+//!   bounding box; two far-flung cells (A1 + XFD1048576) would demand ~1.7e10
+//!   cells, hundreds of GB, and downstream guards cannot stop process OOM.
+//!   The budget must include the start offset: a single XFD1048576 cell has a
+//!   1×1 used range but expands to 16384 × 1048576.
 
 use std::fmt;
 use std::path::Path;
 
 use calamine::{open_workbook, Data, Reader, Xlsx};
 
-/// 读取失败的两类口径,调用方据此决定透传策略:
-/// 文件打不开(只报「不可读」,不展开内部错误)与内容级错误(带行列号,
-/// 必须原样透传给最终用户)。与校准层 CSV 的「mapping 文件不可读」/
-/// 「读 {表} 行失败: {e}」双口径一一对应。
+/// Two error classes on read failure; callers use them to decide pass-through
+/// policy: the file won't open (report only "unreadable", without unwrapping
+/// internal errors) vs. content-level errors (with row/column, which must be
+/// passed through verbatim to the end user). One-to-one with the calibration
+/// layer's CSV pairing of "mapping file unreadable" / "reading table {table}
+/// failed: {e}".
 #[derive(Debug)]
 pub enum XlsxReadError {
-    /// 文件不可读:不存在、非 xlsx、加密或归档损坏。
+    /// File unreadable: missing, not an xlsx, encrypted, or a corrupt archive.
     Unreadable(String),
-    /// 内容级错误:错误单元格(带行列号)、缺工作表、缺表头行、越界表头行。
+    /// Content-level error: error cells (with row/column), missing sheet,
+    /// missing header row, header row out of range.
     Content(String),
 }
 
@@ -57,27 +73,32 @@ impl fmt::Display for XlsxReadError {
 
 impl std::error::Error for XlsxReadError {}
 
-/// 单工作表读取预算(实际展开尺寸:含起点偏移的行 × 列,单元格数)。
-/// 正常校准观测表远小于此;触线几乎总是「远离主体的散落单元格把有效
-/// 区域撑大」。
+/// Per-sheet read budget (actual expanded size: rows × cols including the
+/// start offset, in cells). Normal calibration observation sheets are far
+/// smaller; hitting the line is almost always "stray cells far from the body
+/// inflating the used range".
 const MAX_XLSX_CELLS: usize = 2_000_000;
 
-/// 工作表清单(按工作簿内顺序)。
+/// Sheet list (in workbook order).
 pub fn sheet_names(path: &Path) -> Result<Vec<String>, XlsxReadError> {
     let wb: Xlsx<_> = open_workbook(path)
         .map_err(|e| XlsxReadError::Unreadable(format!("{} 不可读: {e}", path.display())))?;
     Ok(wb.sheet_names())
 }
 
-/// 读一张工作表为 (表头, 数据行),与 CSV 读取同构。
+/// Read one sheet into (header, data rows), isomorphic with CSV reading.
 ///
-/// - `sheet`:`None` 取第一个工作表;指定名缺失则报错并列出可用表名;
-/// - `header_row`:1 基表头行号;其上的行整行跳过;
-/// - 类型推断:数值 → 最短往返数值文本(98 → "98"),文本 → 原文,
-///   布尔 → "true"/"false",日期/时长单元格按底层值渲染(序列数或 ISO 文本),
-///   空单元格 → 空串;
-/// - 校验:Excel 错误单元格逐个收集后一次性报出(最多列 8 处,附总数),
-///   每处报「工作表名 + 行号 + 列标」,不回显单元格值。
+/// - `sheet`: `None` takes the first sheet; a missing named sheet errors and
+///   lists available names;
+/// - `header_row`: 1-based header row number; rows above it are skipped
+///   entirely;
+/// - Type inference: number → shortest round-trip numeric text (98 → "98"),
+///   text → verbatim, boolean → "true"/"false", date/duration cells rendered
+///   by their underlying value (serial number or ISO text), empty cell →
+///   empty string;
+/// - Validation: Excel error cells are collected one by one and reported in
+///   one shot (up to 8 listed, with a total), each reporting
+///   "sheet name + row number + column letter", never echoing cell values.
 pub fn read_sheet(
     path: &Path,
     sheet: Option<&str>,
@@ -108,13 +129,16 @@ pub fn read_sheet(
         },
         None => first.as_str(),
     };
-    // 预读护栏:calamine 的 worksheet_range 经 Range::from_sparse 稠密分配
-    // 整个有效区域包围盒(两个相距极远的散点 A1 + XFD1048576 会撑出
-    // ~1.7e10 格、数百 GB,进程 OOM),下游预算在它之后才跑、拦不住。
-    // worksheet_cells_reader 按 XML 流稀疏产出非空单元格,先扫一遍取真实
-    // 包围盒(绝对坐标,含起点偏移),超预算即拒;预算通过后 worksheet_range
-    // 的稠密化被钳在 MAX_XLSX_CELLS 以内(2026-11-09 审核:原下游护栏不防
-    // 进程 OOM)。
+    // Pre-read guard: calamine's worksheet_range densifies via
+    // Range::from_sparse, allocating the entire used-range bounding box (two
+    // far-flung cells A1 + XFD1048576 would demand ~1.7e10 cells, hundreds of
+    // GB, process OOM); the downstream budget runs after it and cannot stop
+    // that. worksheet_cells_reader produces non-empty cells sparsely from the
+    // XML stream: sweep it first for the real bounding box (absolute
+    // coordinates, including the start offset) and refuse if over budget;
+    // once the budget passes, worksheet_range's densification is clamped
+    // within MAX_XLSX_CELLS (2026-11-09 audit: the original downstream guard
+    // did not protect against process OOM).
     let mut total_rows: usize = 0;
     let mut total_cols: usize = 0;
     let mut has_cells = false;
@@ -134,8 +158,9 @@ pub fn read_sheet(
             max_col = max_col.max(col);
         }
         if has_cells {
-            // 绝对坐标口径:包围盒从 A1(0,0) 起算,含起点偏移——与下游展开、
-            // 表头行号、错误报错行列一致。
+            // Absolute-coordinate contract: the bounding box counts from A1
+            // (0,0) and includes the start offset — consistent with the
+            // downstream expansion, the header row number, and error rows/cols.
             total_rows = max_row as usize + 1;
             total_cols = max_col as usize + 1;
         }
@@ -157,9 +182,11 @@ pub fn read_sheet(
             path.display()
         )));
     }
-    // calamine 的 Range 以有效区域左上角为原点(get 取相对坐标);对外一律
-    // 换算成工作表绝对坐标,表头行号与错误报错的行号 + 列标都按绝对口径,
-    // 与 Excel 里所见一致(2026-11-07 审核:相对坐标会把 B2 起步的表错位)。
+    // calamine's Range is relative to the used range's top-left (get takes
+    // relative coordinates); externally everything is converted to
+    // worksheet-absolute coordinates — header row number and error row +
+    // column both absolute, matching Excel (2026-11-07 audit: relative
+    // coordinates would misalign sheets starting at B2).
     let (start_row, start_col) = range.start().unwrap_or((0, 0));
     let (start_row, start_col) = (start_row as usize, start_col as usize);
     if header_row > total_rows {
@@ -184,14 +211,16 @@ pub fn read_sheet(
                 String::new()
             }
             Some(Data::Error(_)) => {
-                // 不回显单元格值(错误码也算值);行号 + 列标足够定位。
+                // Never echo the cell value (an error code is a value too);
+                // row number + column letter are enough to locate it.
                 error_rows.push(error_cell_message(name, row, col));
                 String::new()
             }
         }
     };
 
-    // 有效区域之外的格(含有效区域上方/左侧的整行整列)按空单元格处理。
+    // Cells outside the used range (including entire rows above / columns to
+    // the left of it) are treated as empty cells.
     let cell_at = |abs_row: usize, abs_col: usize| -> Option<&Data> {
         if abs_row >= start_row
             && abs_row < start_row + height
@@ -263,7 +292,8 @@ mod tests {
         std::env::temp_dir().join(format!("st-cli-xlsx-{tag}-{}-{nanos}", std::process::id()))
     }
 
-    /// 单表工作簿夹具:表头 + 文本行(数值推断交给写入端的 from_table)。
+    /// Single-sheet workbook fixture: header + text rows (numeric inference
+    /// is the writer's `from_table`'s job).
     fn write_book(path: &Path, sheets: Vec<Sheet>) {
         Workbook::from_sheets(sheets).write(path).unwrap();
     }
@@ -300,7 +330,7 @@ mod tests {
                 vec!["2".to_string(), "0.985".to_string(), String::new()],
             ]
         );
-        // 数值文本读回同一 f64(最短往返,无漂移)。
+        // Numeric text reads back to the same f64 (shortest round trip, no drift).
         assert_eq!(rows[1][1].parse::<f64>().unwrap(), 0.985);
         fs::remove_dir_all(&dir).ok();
     }
@@ -340,7 +370,8 @@ mod tests {
         let dir = temp_dir("header");
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("titled.xlsx");
-        // 第 1 行是标题行(单格),真实表头在第 2 行:header_row=2 读到它。
+        // Row 1 is a title row (one cell); the real header is row 2:
+        // header_row=2 reads it.
         write_book(
             &path,
             vec![table(
@@ -361,8 +392,9 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// 用 zip 手术替换 sheet1.xml,构造写入端不产的单元格类型
-    /// (布尔、Excel 错误值):读端必须按类型推断渲染 / 按行列号报错。
+    /// Replace sheet1.xml via zip surgery, constructing cell types the
+    /// writer never produces (boolean, Excel error values): the reader must
+    /// render by type inference / report errors by row and column.
     fn patch_sheet1(src: &Path, dst: &Path, xml: &str) {
         let file = fs::File::open(src).unwrap();
         let mut archive = zip::ZipArchive::new(file).unwrap();
@@ -431,7 +463,8 @@ mod tests {
         let err = read_sheet(&error, None, 1).unwrap_err();
         let message = err.to_string();
         assert!(matches!(err, XlsxReadError::Content(_)), "{message}");
-        // 行号报告(第 2、4 行,A 列);错误单元格值(#REF! 等)不回显。
+        // Rows reported (rows 2 and 4, column A); error cell values (#REF!
+        // etc.) are never echoed.
         assert!(message.contains("第 2 行 A 列"), "{message}");
         assert!(message.contains("第 4 行 A 列"), "{message}");
         assert!(message.contains("2 处不可读单元格"), "{message}");
@@ -460,9 +493,11 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// 有效区域从 B2 起步(首行首列留空是用户文件的常见形态):calamine 的
-    /// Range.get 取相对坐标,读取必须换算回工作表绝对坐标——表头行号、
-    /// 数据行号、错误报错的行号 + 列标都与 Excel 所见一致(2026-11-07 审核)。
+    /// Used range starting at B2 (a blank first row and column are common in
+    /// user files): calamine's Range.get takes relative coordinates, so the
+    /// reader must convert back to worksheet-absolute coordinates — header
+    /// row number, data row numbers, and error row + column all match Excel
+    /// (2026-11-07 audit).
     const OFFSET_SHEET_XML: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
@@ -493,14 +528,15 @@ mod tests {
 
         let offset = dir.join("offset.xlsx");
         patch_sheet1(&base, &offset, OFFSET_SHEET_XML);
-        // 表头在第 2 行(绝对);第 1 行在有效区域之外,整行为空。
+        // Header is at absolute row 2; row 1 is outside the used range and
+        // entirely empty.
         let header_row_1 = read_sheet(&offset, None, 1).unwrap();
         assert_eq!(
             header_row_1.0,
             vec![String::new(), String::new(), String::new()]
         );
-        // 表头行 = 绝对第 2 行:B2/C2;数据 = 绝对第 3 行起,有效区域外的
-        // 行 4 与列 A 按空处理。
+        // Header = absolute row 2: B2/C2; data starts at absolute row 3;
+        // row 4 and column A, outside the used range, are treated as empty.
         let (header, rows) = read_sheet(&offset, None, 2).unwrap();
         assert_eq!(header, vec![String::new(), "day".into(), "win_rate".into()]);
         assert_eq!(
@@ -512,7 +548,8 @@ mod tests {
             ]
         );
 
-        // 错误单元格报绝对坐标:C4 → 第 4 行 C 列(不是相对的第 3 行 B 列)。
+        // Error cell reports absolute coordinates: C4 → row 4, column C
+        // (not the relative row 3, column B).
         let error = dir.join("offset_error.xlsx");
         patch_sheet1(&base, &error, OFFSET_ERROR_SHEET_XML);
         let err = read_sheet(&error, None, 2).unwrap_err();
@@ -523,9 +560,10 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// 远端散点:有效区域只有 1×1,展开尺寸是 20000 × 300 ≈ 6M —— 预算
-    /// 必须按含起点偏移的展开尺寸计,否则这种表绕过预算直接撑爆展开
-    /// (2026-11-07 复审)。
+    /// Far-flung cell: the used range is only 1×1 but the expanded size is
+    /// 20000 × 300 ≈ 6M — the budget must count the expansion including the
+    /// start offset, or such a sheet bypasses the budget and blows up the
+    /// expansion (2026-11-07 re-review).
     const FAR_CELL_SHEET_XML: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
@@ -550,9 +588,11 @@ mod tests {
         fs::remove_dir_all(&dir).ok();
     }
 
-    /// 审核原题:A1 与 XFD1048576 两个相距极远的散点。预读护栏必须在
-    /// worksheet_range 稠密化之前拒绝——否则 calamine 经 Range::from_sparse
-    /// 分配 ~1.7e10 格数百 GB,进程 OOM,下游护栏根本跑不到(2026-11-09)。
+    /// Original audit case: two extremely far-apart cells, A1 and
+    /// XFD1048576. The pre-read guard must refuse before worksheet_range's
+    /// densification — otherwise calamine's Range::from_sparse allocates
+    /// ~1.7e10 cells, hundreds of GB, process OOM, and downstream guards
+    /// never run (2026-11-09).
     const EXTREME_CELL_SHEET_XML: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
         "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
@@ -571,7 +611,8 @@ mod tests {
 
         let extreme = dir.join("extreme.xlsx");
         patch_sheet1(&base, &extreme, EXTREME_CELL_SHEET_XML);
-        // 预读护栏拒绝,绝不触发 worksheet_range 的稠密分配。
+        // The pre-read guard refuses; worksheet_range's dense allocation is
+        // never triggered.
         let err = read_sheet(&extreme, None, 1).unwrap_err();
         let message = err.to_string();
         assert!(matches!(err, XlsxReadError::Content(_)), "{message}");

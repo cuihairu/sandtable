@@ -104,6 +104,9 @@ jobs:
       - name: Python 模板语法检查
         run: python3 -m py_compile scripts/templates/*.py
 
+      - name: Anti-regression gate (no CJK in Rust comments)
+        run: python3 scripts/check_no_cjk_comments.py
+
       - name: 冒烟(1 万玩家 × 30 天 + A/B + 扫描 + 推荐 + 报告)
         run: |
           cargo build --release
