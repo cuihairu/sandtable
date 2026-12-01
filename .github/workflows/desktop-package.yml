@@ -16,13 +16,14 @@ name: 桌面安装包
 # 每日产物三件套(2026-10-21 用户令):桌面安装包(msi / nsis exe / dmg / deb / rpm)+
 # 无界面 headless CLI(sandtable-linux-x64.tar.gz,同 workflow 另一 job),公开可下载、无需 PAT——
 # Actions 制品下载
-# 仍需凭据,拿不到本机二进制的真机走查只能走这条。默认手动触发(nightly 入参缺省)
-# 行为不变:只出制品,不建 Release。
+# 仍需凭据,拿不到本机二进制的真机走查只能走这条。手动触发(workflow_dispatch)与
+# schedule 走同一条链(2026-10-21 起,f2c10e7):三腿全绿同样更新滚动 nightly 预发布,
+# 不是只出制品；nightly 入参已不起作用,保留只为兼容旧的 dispatch 调用。
 on:
   workflow_dispatch:
     inputs:
       nightly:
-        description: 发布滚动 nightly 预发布 Release(缺省只出制品)
+        description: 已不起作用(手动触发同样发布滚动 nightly,见文件头);保留兼容旧调用
         type: boolean
         default: false
   schedule:
