@@ -97,6 +97,38 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
             xvfb openbox rpm
 
+      # tauri bundler 打 deb/rpm 时会从 GitHub Releases 下载 asset:// 用的 GStreamer 插件并校验
+      # sha256,但只下一次、不重试:2026-12-01 nightly ubuntu 腿拿到损坏文件,直接
+      # "hash mismatch of downloaded file"(run 46578145556,同 commit 重跑即绿)。这里带重试
+      # 预取到 bundler 的缓存路径,bundler 见缓存且哈希对就直接用、不再下载;预取失败不拦,
+      # 仍交 bundler 自己下(行为同修前)。URL/哈希与 tauri-bundler 的 gst_plugin.rs 钉值
+      # 保持一致(不对应时 bundler 视缓存为坏文件重下,不会误用)。
+      - name: 预取 GStreamer asset 插件(bundler 缓存)
+        if: startsWith(matrix.os, 'ubuntu')
+        shell: bash
+        run: |
+          set -u
+          arch=$(uname -m)
+          case "$arch" in
+            x86_64) hash=7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8 ;;
+            aarch64) hash=7b80b57e5bcb8b806fd620ca879d52ccdd9a4d65a196918ad9b0ea8feffb8e5a ;;
+            *) echo "no prebuilt asset plugin for $arch, skipping"; exit 0 ;;
+          esac
+          url="https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-${arch}.so"
+          dir="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/gstreamer-1.0/${arch}"
+          mkdir -p "$dir"
+          for i in 1 2 3; do
+            if curl -sSfL --retry 3 --connect-timeout 15 --max-time 120 "$url" -o "$dir/libgsttauriasset.so" \
+              && echo "$hash  $dir/libgsttauriasset.so" | sha256sum -c -; then
+              echo "asset plugin cached at $dir/libgsttauriasset.so"
+              exit 0
+            fi
+            rm -f "$dir/libgsttauriasset.so"
+            [ "$i" = 3 ] && break
+            echo "asset plugin attempt $i failed; retrying"; sleep 10
+          done
+          echo "::warning::asset plugin prefetch failed, leaving the download to the bundler"
+
       # shell: bash 让 Windows / macOS 也走同一安装脚本(init.sh 自动挑平台二进制);
       # 首跑 macOS 腿曾因 runner 到 github.com 瞬时网络错(curl 28)失败,故带重试
       - name: 安装 wasm-pack(官方预编译)
