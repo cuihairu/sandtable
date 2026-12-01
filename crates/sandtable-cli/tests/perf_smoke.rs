@@ -1,6 +1,7 @@
 //! Coarse-grained performance guard (docs ch. 19 "performance guard",
 //! plan follow-through landed): a full 10,000-player × 30-day run (simulate
 //! + export) must stay under the time budget in a debug build. The budget
+//!
 //! carries tens of times the margin of the measured baseline (2.4s,
 //! 2026-10-15) — it only catches order-of-magnitude regressions; shared
 //! runner jitter never enters the verdict. Fine-grained criterion benches

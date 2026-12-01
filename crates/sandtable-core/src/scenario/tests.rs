@@ -578,6 +578,7 @@ optimize:
 
 /// Optimization experiment (docs ch. 12 automatic optimization): scenario
 /// + model + optimize sections; field defaults and the objective direction
+///
 /// defaulting to maximize; mutually exclusive with the sweep section.
 #[test]
 fn experiment_optimize_section_exclusive() {

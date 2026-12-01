@@ -872,7 +872,7 @@ test('P2 自定义 KPI 桥:kpi_validate / kpi_eval 内核直出,白名单同口�
   // 与逐日聚合同一条红线:内核注释里写明 n < 2 不给区间
   assert.match(
     read('../../crates/sandtable-core/src/kpi_custom.rs'),
-    /n < 2 不给统计区间/,
+    /no statistical interval for n < 2/,
     '内核红线注释在场(与 daily_aggregate 同源)',
   )
 })

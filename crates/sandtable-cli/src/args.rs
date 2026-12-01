@@ -81,6 +81,7 @@ pub(crate) enum Cmd {
     },
     /// Parameter optimization: read an optimization experiment file (scenario
     /// + model + optimize sections); the evolutionary algorithm searches for
+    ///
     /// feasible points generation by generation (doc ch. 12 automatic
     /// optimization; serial generations are algorithmic semantics)
     Optimize {
