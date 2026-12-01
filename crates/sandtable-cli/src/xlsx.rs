@@ -17,7 +17,7 @@
 //!   editing in Excel) reuses `workbook`'s deterministic packaging — no second
 //!   writer is introduced in this module;
 //! - Error cells (#REF! etc.) do not echo the cell value, only the sheet name
-//!   + row number + column letter: the minimum information needed to locate
+//!   and row number plus column letter: the minimum information needed to locate
 //!   them (the same discipline as the calibration layer's rule that errors
 //!   never echo raw data values);
 //! - The header row defaults to row 1; rows above `header_row` are skipped
